@@ -19,7 +19,8 @@ class Robot:
     line, which costs ~20ms per redraw in the GUI (it waits on the
     renderer) and capped the whole simulation well below real time."""
 
-    def __init__(self, arm_length=ARM_LENGTH, base_xy_half=BASE_XY_HALF):
+    def __init__(self, arm_length=ARM_LENGTH, base_xy_half=BASE_XY_HALF, terrain=None):
+        self.terrain = terrain   # sloped floor (terrain.Terrain); None = the original flat floor
         self.arm_length = arm_length
         self.base_xy_half = base_xy_half
         base_half = [base_xy_half, base_xy_half, PADDLE_CENTER_Z / 2]
@@ -49,14 +50,21 @@ class Robot:
         together, rather than the paddle spinning to face the ball's push
         direction independently of which way the arm/chassis are facing.
         paddle_normal (a unit vector, face -> ball): tilts the paddle face
-        to that impact normal, as during a redirecting push stroke."""
+        to that impact normal, as during a redirecting push stroke.
+        paddle_z is the height above the floor under the paddle; on a
+        sloped floor the chassis sits tilted on the floor under it, and the
+        arm spans the two, so it tilts too when they're at different
+        heights."""
         paddle_xy = np.array(ball_xy)
         unit = np.array([math.cos(phi), math.sin(phi)])
         base_xy = paddle_xy + self.arm_length * unit
         self.base_xy = base_xy
 
         quat = p.getQuaternionFromEuler([0, 0, phi])
-        p.resetBasePositionAndOrientation(self.base_id, [*base_xy, self.base_z], quat)
+        floor = self.terrain.height if self.terrain is not None else (lambda x, y: 0.0)
+        paddle_floor = floor(*paddle_xy)
+        base_quat = quat if self.terrain is None else self.terrain.tilt_quat(*base_xy, phi)
+        p.resetBasePositionAndOrientation(self.base_id, [*base_xy, floor(*base_xy) + self.base_z], base_quat)
         paddle_quat = quat
         if paddle_normal is not None:
             down = np.array([0.0, 0.0, -1.0])
@@ -66,8 +74,13 @@ class Robot:
                 half = math.atan2(s, float(down @ paddle_normal)) / 2
                 tilt = [*(axis / s * math.sin(half)), math.cos(half)]
                 paddle_quat = p.multiplyTransforms([0, 0, 0], tilt, [0, 0, 0], quat)[1]
-        p.resetBasePositionAndOrientation(self.paddle_id, [*paddle_xy, paddle_z], paddle_quat)
+        p.resetBasePositionAndOrientation(self.paddle_id, [*paddle_xy, paddle_floor + paddle_z], paddle_quat)
 
         arm_mid = paddle_xy + self.arm_half * unit   # paddle -> chassis face, not chassis center
-        p.resetBasePositionAndOrientation(self.arm_id, [*arm_mid, PADDLE_CENTER_Z], quat)
+        face_floor = floor(*(paddle_xy + 2 * self.arm_half * unit))
+        arm_quat = quat
+        if face_floor != paddle_floor:
+            arm_quat = p.getQuaternionFromEuler([0, -math.atan2(face_floor - paddle_floor, 2 * self.arm_half), phi])
+        p.resetBasePositionAndOrientation(self.arm_id, [*arm_mid, (paddle_floor + face_floor) / 2 + PADDLE_CENTER_Z],
+                                          arm_quat)
         return base_xy

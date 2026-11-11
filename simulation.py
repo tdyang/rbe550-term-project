@@ -53,6 +53,13 @@ Pipeline:
 Run:
     pip install numpy pybullet
     python simulation.py [--seed N] [--planner dwa|dstar|hybrid|offline] [--speed 3] [--video out.mp4]
+                         [--terrain flat|decline:DEG|incline:DEG|rolling:DEG[:WAVELENGTH]] [--push aware|mirror]
+
+    --terrain tilts the floor (terrain.py): a constant slope down or up the
+    course, or rolling hills. --push picks how the paddle hits: "mirror"
+    is the original flat-floor mirror law, "aware" aims each push through
+    the floor bounce (terrain.solve_push); the default is mirror on flat
+    ground (so flat runs are unchanged) and aware on a slope.
 
     --video saves under term_project/video_runs/ (created if missing) --
     pass an absolute path instead to save elsewhere. Requires ffmpeg on
@@ -74,15 +81,18 @@ import pybullet_data
 
 from config import (
     ARM_LENGTH, BALL_MASS, BALL_RADIUS, BALL_SPEED_MAX, CONTACT_Z, COURSE_HALF_WIDTH, COURSE_LENGTH,
-    DT, FLOOR_E, FLOOR_Z, G, PADDLE_CENTER_Z, ROBOT_RADIUS,
+    DT, FLOOR_Z, G, PADDLE_CENTER_Z, ROBOT_RADIUS,
 )
 from display import connect_gui
 from evaluation import plan_constraints, summarize_redirects
 from live_planning import LivePlanner
 from obstacles import RoamingField, move_obstacles, obstacle_blocks, spawn_obstacles
 from physics import BallisticModel, ContactEvent, ContactTarget, paddle_impact, spawn_ball
-from planning import angle_diff_signed, ball_in_bounds, generate_solvable_course, paddle_xy, plan_course
+from planning import (
+    START_SLACK, angle_diff_signed, ball_in_bounds, generate_solvable_course, paddle_xy, plan_course,
+)
 from robot import Robot
+from terrain import BounceAdapter, Terrain, solve_push
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 VIDEO_DIR = os.path.join(HERE, "video_runs")
@@ -90,7 +100,7 @@ COURSE_CACHE_DIR = os.path.join(HERE, ".course_cache")
 PATH_DRAW_HZ = 2   # live route redraws per wall-clock second
 
 
-def draw_path_points(xy, replace_id=-1):
+def draw_path_points(xy, replace_id=-1, terrain=None):
     """Draws a path as one batch of closely spaced points -- a single
     debug-draw call however long the path. Each debug-draw call waits on
     the GUI renderer (~20ms under WSL's software OpenGL), so drawing a
@@ -102,6 +112,8 @@ def draw_path_points(xy, replace_id=-1):
         pts += [[x0 + (x1 - x0) * k / n, y0 + (y1 - y0) * k / n, 0.01] for k in range(n)]
     if xy:
         pts.append([xy[-1][0], xy[-1][1], 0.01])
+    if terrain is not None:
+        pts = [[x, y, z + terrain.height(x, y)] for x, y, z in pts]
     if replace_id >= 0:
         p.removeUserDebugItem(replace_id)
     if not pts:
@@ -163,6 +175,42 @@ class PlannedSchedule:
     def paddle_at(self, t):
         x, y = np.interp(t, self.ts, self.xs), np.interp(t, self.ts, self.ys)
         return np.array(paddle_xy(x, y, self.phi_at(t)))
+
+
+# The aware push lands within ~2cm of its aim (90th percentile; a single
+# bounce can scatter more), so it keeps its aim this far inside the
+# course's edges: the live planner will happily pick a landing spot a few
+# millimeters inside the start line when backing away from an obstacle,
+# and on a 10-degree incline two runs of 30 went out of bounds by 1mm that
+# way (one still did at a 2cm margin).
+AIM_EDGE_MARGIN = 0.03
+
+
+def keep_aim_inside(xy):
+    inner = COURSE_HALF_WIDTH - BALL_RADIUS - AIM_EDGE_MARGIN
+    return np.array([max(xy[0], -START_SLACK + AIM_EDGE_MARGIN), min(max(xy[1], -inner), inner)])
+
+
+def solve_push_inside(ball_pos, ball_ang, aim_xy, terrain, guess, vz_ref):
+    """solve_push, with the aim moved in until the ball's predicted floor
+    bounce is inside the course too. On a slope the bounce isn't between
+    the two contacts: to hold position or back up uphill the push sends the
+    ball further uphill first, and the bounce kicks it back -- backing up
+    to the start line of a downhill course, that put the bounce (and the
+    ball) over the line in 3 of 30 runs even though both contacts were
+    inside it."""
+    aim_xy = keep_aim_inside(aim_xy)
+    sol = solve_push(ball_pos, ball_ang, aim_xy, terrain, guess, vz_ref=vz_ref)
+    for _ in range(3):
+        if sol.flight is None:
+            break
+        fixed = keep_aim_inside(sol.flight.bounce_xy)
+        excess = fixed - sol.flight.bounce_xy
+        if not np.any(excess):
+            break
+        aim_xy = keep_aim_inside(aim_xy + excess)
+        sol = solve_push(ball_pos, ball_ang, aim_xy, terrain, guess, vz_ref=vz_ref)
+    return aim_xy, sol
 
 
 def plan_next_contact(schedule, ball_xy, t_now, bounce: BallisticModel):
@@ -249,7 +297,7 @@ class OfflineController:
     def draw(self):
         # Yellow line is the planned path -- the robot body's own center, not
         # the ball (the ball instead tracks the paddle offset from it by the arm).
-        draw_path_points(list(zip(self.path_xs, self.path_ys)))
+        draw_path_points(list(zip(self.path_xs, self.path_ys)), terrain=self.terrain)
 
     def phi_at(self, t):
         return self.schedule.phi_at(t)
@@ -314,7 +362,7 @@ class LiveController:
         self.phi_from, self.phi_to = self.phi_at(t), plan.phi
         self.t_from, self.t_to = t, t + bounce.flight_time
         if not self.headless and time.perf_counter() >= self.next_path_draw:
-            self.path_draw_id = draw_path_points(plan.path, self.path_draw_id)
+            self.path_draw_id = draw_path_points(plan.path, self.path_draw_id, self.terrain)
             self.next_path_draw = time.perf_counter() + 1.0 / PATH_DRAW_HZ
         delta = plan.paddle_xy - np.asarray(ball_xy)
         dist = np.linalg.norm(delta)
@@ -350,6 +398,13 @@ def parse_args():
                              "0 = as fast as the machine can go)")
     parser.add_argument("--headless", action="store_true",
                         help="no GUI and no real-time pacing -- for batch evaluation")
+    parser.add_argument("--terrain", type=str, default="flat",
+                        help="floor shape: flat (default), decline:DEG or incline:DEG (one constant slope down or "
+                             "up the course), rolling:DEG[:WAVELENGTH] (hills peaking at DEG degrees of slope, "
+                             "one every WAVELENGTH meters, default 2)")
+    parser.add_argument("--push", choices=["aware", "mirror"], default=None,
+                        help="aware: aim each push through the floor bounce (default on a slope); mirror: the "
+                             "original flat-floor mirror law (default on flat ground)")
     parser.add_argument("--video", type=str, default=None,
                          help=f"Filename to save an MP4 recording under {VIDEO_DIR} "
                               "(an absolute path is used as-is; requires ffmpeg on PATH)")
@@ -364,12 +419,15 @@ def resolve_video_path(video_arg):
     return video_path
 
 
-def run(seed, planner="dwa", motion=None, headless=False, video_path=None, verbose=True, playback_speed=3.0):
+def run(seed, planner="dwa", motion=None, headless=False, video_path=None, verbose=True, playback_speed=3.0,
+        terrain="flat", push=None):
     """One full run; returns a dict of outcome metrics (complete, time,
     collision counts, and the planner's own stats)."""
     live = planner not in ("offline", "oracle")
     motion = motion or ("oscillate" if planner == "offline" else "roam")
-    print(f"course seed: {seed}  planner: {planner}  obstacle motion: {motion}")
+    terrain = terrain if isinstance(terrain, Terrain) else Terrain(terrain)
+    push = push or ("mirror" if terrain.flat else "aware")
+    print(f"course seed: {seed}  planner: {planner}  obstacle motion: {motion}  terrain: {terrain.spec}  push: {push}")
     if live:
         controller = LiveController(seed, motion, headless, planner)
     else:
@@ -379,6 +437,7 @@ def run(seed, planner="dwa", motion=None, headless=False, video_path=None, verbo
             print("the oracle found no plan for this course")
             return {"seed": seed, "planner": planner, "motion": motion, "complete": False, "no_plan": True}
     obstacles = controller.obstacles
+    controller.terrain = terrain
 
     if headless:
         p.connect(p.DIRECT)
@@ -394,22 +453,23 @@ def run(seed, planner="dwa", motion=None, headless=False, video_path=None, verbo
     # the MP4.
     video_log_id = p.startStateLogging(p.STATE_LOGGING_VIDEO_MP4, video_path) if video_path else None
 
-    plane = p.loadURDF("plane.urdf")
-    p.changeDynamics(plane, -1, restitution=FLOOR_E)
-
-    obstacle_body_ids = spawn_obstacles(obstacles)
+    terrain.spawn()
+    obstacle_body_ids = spawn_obstacles(obstacles, terrain=terrain)
     # Roaming obstacles are stepped live from here on, so they can bounce
     # off the robot instead of passing through it.
     field = RoamingField(obstacles)
     if not headless:
         controller.draw()
         # Course boundary: the full navigable rectangle the ball/robot pair may use.
-        corners = [(0, -COURSE_HALF_WIDTH), (COURSE_LENGTH, -COURSE_HALF_WIDTH),
-                   (COURSE_LENGTH, COURSE_HALF_WIDTH), (0, COURSE_HALF_WIDTH)]
-        for a, b in zip(corners, corners[1:] + corners[:1]):
-            p.addUserDebugLine([a[0], a[1], 0.01], [b[0], b[1], 0.01], lineColorRGB=[1, 1, 1], lineWidth=2)
+        # Drawn in short pieces so it follows the floor over hills.
+        xs = np.linspace(0, COURSE_LENGTH, 2 if terrain.knots is None else 61)
+        border = ([(x, -COURSE_HALF_WIDTH) for x in xs] + [(COURSE_LENGTH, COURSE_HALF_WIDTH)]
+                  + [(x, COURSE_HALF_WIDTH) for x in xs[::-1]] + [(0, -COURSE_HALF_WIDTH)])
+        for a, b in zip(border, border[1:]):
+            p.addUserDebugLine([a[0], a[1], terrain.height(*a) + 0.01], [b[0], b[1], terrain.height(*b) + 0.01],
+                               lineColorRGB=[1, 1, 1], lineWidth=2)
 
-    robot = Robot()
+    robot = Robot(terrain=None if terrain.flat else terrain)
     bounce = BallisticModel()
     # The ball starts where the plan starts it (an arm's length from the
     # robot body's start point, at the planned first arm angle) and already
@@ -417,7 +477,21 @@ def run(seed, planner="dwa", motion=None, headless=False, video_path=None, verbo
     # put it most of an arm's length behind schedule before the run began.
     start_xy = controller.start_ball_xy()
     target, speed = controller.on_contact(0.0, start_xy, bounce)
-    ball = spawn_ball(start_xy, speed * target.push_dir)
+    start_z = terrain.height(*start_xy) + CONTACT_Z - 0.001
+    aim_xy = None
+    catch0 = None
+    adapter = BounceAdapter()
+    if push == "aware":
+        aim_xy = np.asarray(start_xy) + speed * bounce.flight_time * target.push_dir
+        aim_xy, sol = solve_push_inside([*start_xy, start_z], [0, 0, 0], aim_xy, terrain, speed * target.push_dir,
+                                        adapter.target())
+        adapter.planned(sol)
+        ball = spawn_ball(start_xy, sol.v_xy, z=start_z, v_down=sol.v_down)
+        if sol.flight is not None:
+            catch0 = (np.asarray(start_xy, dtype=float), sol.flight.xy, 0.0, sol.flight.t)
+    else:
+        ball = spawn_ball(start_xy, speed * target.push_dir, z=start_z)
+    terrain.follow(ball, [*start_xy, start_z])
     # The paddle's contact with the ball is modeled, not simulated
     # (physics.paddle_impact): PyBullet's own response to the two bodies
     # touching would act on the ball first and confuse the energy
@@ -452,6 +526,20 @@ def run(seed, planner="dwa", motion=None, headless=False, video_path=None, verbo
     ball_path_len, ball_prev = 0.0, None   # horizontal; the chassis also swings around the ball as phi turns
 
     spin_inertia = 0.4 * BALL_MASS * BALL_RADIUS ** 2   # solid sphere
+    # Where each push aimed the ball's next contact vs. where it really came
+    # down (aware pushes aim at a point; mirror pushes at the same point the
+    # planner meant, ball + push speed x nominal flight time), and how hard
+    # the paddle pushed down -- the slope-aware push's own record.
+    landing_errors, v_downs, solve_misses = [], [], []
+    # Aware pushes also say where and when the ball will come back up, so
+    # between contacts the robot drives straight to that catch point
+    # instead of shadowing the ball. On a slope the ball's own path within
+    # a flight lurches -- fast toward the bounce, then kicked back by it,
+    # up to ~10cm off the line between contacts at 10 degrees -- and a
+    # robot copying it lurched too, off the straight path the planner had
+    # cleared (body collisions rose from 8 to 38-54 over 30 runs at 10
+    # degrees). (from_xy, to_xy, t0, t1), or None to track the ball.
+    catch = catch0
 
     def ball_energy(pos, vel, ang=(0.0, 0.0, 0.0)):
         # Spin counts too: floor friction converts some speed into spin.
@@ -467,13 +555,14 @@ def run(seed, planner="dwa", motion=None, headless=False, video_path=None, verbo
     # ran slower than real time.
     wall_start = time.perf_counter()
     for step in range(int(controller.t_limit / DT)):
+        terrain.follow(ball, p.getBasePositionAndOrientation(ball)[0])
         p.stepSimulation()
         t += DT
         # Moving obstacles' real bodies follow their real motion (the same
         # Obstacle.position_at the offline planner reads in advance and the
         # live planner only ever senses at the current instant).
         field.advance(t, body_prev if body_prev is not None else robot.base_xy)
-        move_obstacles(obstacles, obstacle_body_ids, t)
+        move_obstacles(obstacles, obstacle_body_ids, t, terrain)
 
         ball_pos, _ = p.getBasePositionAndOrientation(ball)
         ball_vel, ball_ang = p.getBaseVelocity(ball)
@@ -482,7 +571,7 @@ def run(seed, planner="dwa", motion=None, headless=False, video_path=None, verbo
         # Floor contact can span more than one step, so every step the
         # ball spends touching the floor (not just the one where vz flips)
         # is floor loss.
-        if p.getContactPoints(ball, plane):
+        if terrain.touching(ball):
             energy["floor_loss"] += e_prev - e_now
         else:
             energy["integrator_loss"] += integrator_loss_per_step
@@ -493,6 +582,8 @@ def run(seed, planner="dwa", motion=None, headless=False, video_path=None, verbo
         # there's no need to *predict* where it should be -- just make it
         # the ball's real current position every step (no integration, no
         # timing model, nothing that can drift or diverge from reality).
+        # With the slope-aware push, which does predict the next contact,
+        # it instead heads straight for that catch point (see `catch`).
         # phi (the arm's offset angle) comes from the controller: the
         # precomputed, fully-verified sequence (offline), or a smooth turn
         # toward the angle chosen at the last contact (live).
@@ -503,7 +594,11 @@ def run(seed, planner="dwa", motion=None, headless=False, video_path=None, verbo
         pushing = push_timer > 0
         paddle_z = PADDLE_CENTER_Z - push_depth * (push_timer / PUSH_STEPS) if pushing else PADDLE_CENTER_Z
         push_timer = max(push_timer - 1, 0)
-        body_xy = robot.set_pose(ball_pos[:2], phi, paddle_z, paddle_normal if pushing else None)
+        pose_xy = ball_pos[:2]
+        if catch is not None and t < catch[3]:
+            f = (t - catch[2]) / (catch[3] - catch[2])
+            pose_xy = catch[0] + f * (catch[1] - catch[0])
+        body_xy = robot.set_pose(pose_xy, phi, paddle_z, paddle_normal if pushing else None)
         if body_prev is not None:
             body_path_len += math.dist(body_xy, body_prev)
             ball_path_len += math.dist(ball_pos[:2], ball_prev)
@@ -519,11 +614,26 @@ def run(seed, planner="dwa", motion=None, headless=False, video_path=None, verbo
                 else:
                     touching.discard((part, i))
 
-        # Contact: the rising ball reaches the paddle's face.
-        if ball_pos[2] >= CONTACT_Z and vz > 0 and contact_cooldown <= 0:
+        # Contact: the rising ball reaches the paddle's face, held at hand
+        # height above the floor under it.
+        if ball_pos[2] >= terrain.height(*ball_pos[:2]) + CONTACT_Z and vz > 0 and contact_cooldown <= 0:
             target, speed = controller.on_contact(t, ball_pos[:2], bounce)
             heading = math.atan2(target.push_dir[1], target.push_dir[0])
-            imp = paddle_impact(ball_vel, speed * target.push_dir)
+            if aim_xy is not None:
+                landing_errors.append(math.dist(aim_xy, ball_pos[:2]))
+            # The point the planner means the ball to come down at next.
+            aim_xy = np.asarray(ball_pos[:2]) + speed * bounce.flight_time * target.push_dir
+            if push == "aware":
+                adapter.observe(vz)
+                aim_xy, sol = solve_push_inside(ball_pos, ball_ang, aim_xy, terrain, speed * target.push_dir,
+                                                adapter.target())
+                adapter.planned(sol)
+                imp = paddle_impact(ball_vel, sol.v_xy, v_push=sol.v_down)
+                catch = (np.asarray(ball_pos[:2]), sol.flight.xy, t, t + sol.flight.t) if sol.flight else None
+                v_downs.append(sol.v_down)
+                solve_misses.append(sol.miss)
+            else:
+                imp = paddle_impact(ball_vel, speed * target.push_dir)
             p.resetBaseVelocity(ball, linearVelocity=list(imp.v_out))
             energy["paddle_work"] += imp.work
             energy["impact_loss"] += imp.loss
@@ -568,7 +678,8 @@ def run(seed, planner="dwa", motion=None, headless=False, video_path=None, verbo
 
     p.disconnect()
 
-    result = {"seed": seed, "planner": planner, "motion": motion, "complete": complete, "outcome": outcome, "time_s": t,
+    result = {"seed": seed, "planner": planner, "motion": motion, "terrain": terrain.spec, "push": push,
+              "complete": complete, "outcome": outcome, "time_s": t,
               "contacts": len(contact_log), "moving": sum(1 for o in obstacles if o.moving),
               "obstacles": len(obstacles), "body_path_len": body_path_len, "ball_path_len": ball_path_len,
               "body_hits": hits["body"], "ball_hits": hits["ball"],
@@ -577,6 +688,12 @@ def run(seed, planner="dwa", motion=None, headless=False, video_path=None, verbo
               "paddle_tilt_max_deg": max((math.degrees(c.impact.tilt) for c in contact_log), default=0.0),
               "paddle_speed_max": max((c.impact.paddle_speed for c in contact_log), default=0.0),
               "tilt_limited_contacts": sum(c.impact.tilt_limited for c in contact_log),
+              "landing_err_mean": float(np.mean(landing_errors)) if landing_errors else float("nan"),
+              "landing_err_p90": float(np.percentile(landing_errors, 90)) if landing_errors else float("nan"),
+              "landing_err_max": max(landing_errors, default=float("nan")),
+              "v_down_min": min(v_downs, default=float("nan")), "v_down_max": max(v_downs, default=float("nan")),
+              "solve_miss_max": max(solve_misses, default=float("nan")),
+              "bounce_bias": adapter.bias if push == "aware" else float("nan"),
               **controller.summary()}
     print(f"{'complete' if complete else 'DID NOT FINISH (' + outcome.replace('_', ' ') + ')'} in {t:.1f}s, "
           f"{len(contact_log)} contacts; "
@@ -586,6 +703,9 @@ def run(seed, planner="dwa", motion=None, headless=False, video_path=None, verbo
           f"- impact loss {energy['impact_loss']:.1f}J - floor loss {energy['floor_loss']:.1f}J "
           f"- integrator loss {energy['integrator_loss']:.2f}J + other {energy['other']:+.2f}J; paddle tilt up to {result['paddle_tilt_max_deg']:.0f}deg, "
           f"speed up to {result['paddle_speed_max']:.2f}m/s")
+    print(f"landing: each contact came down {1000 * result['landing_err_mean']:.0f}mm (mean) / "
+          f"{1000 * result['landing_err_max']:.0f}mm (max) from where the previous push aimed it"
+          + (f"; downward push {result['v_down_min']:.2f}-{result['v_down_max']:.2f}m/s" if v_downs else ""))
     if live:
         print(f"live planner: {result['replans']} replans, mean {result['replan_ms_mean']:.1f}ms / "
               f"max {result['replan_ms_max']:.1f}ms each, {result['no_path_contacts']} contact(s) with no path "
@@ -598,7 +718,8 @@ def run(seed, planner="dwa", motion=None, headless=False, video_path=None, verbo
 def main():
     args = parse_args()
     seed = args.seed if args.seed is not None else random.randrange(2 ** 31)
-    run(seed, args.planner, args.motion, args.headless, resolve_video_path(args.video), playback_speed=args.speed)
+    run(seed, args.planner, args.motion, args.headless, resolve_video_path(args.video), playback_speed=args.speed,
+        terrain=args.terrain, push=args.push)
 
 
 if __name__ == "__main__":

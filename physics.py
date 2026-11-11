@@ -91,13 +91,13 @@ class ContactEvent:
     impact: Impact = None
 
 
-def spawn_ball(xy=(0.0, 0.0), vxy=(LANE_VX, 0.0)):
+def spawn_ball(xy=(0.0, 0.0), vxy=(LANE_VX, 0.0), z=CONTACT_Z - 0.001, v_down=V_PUSH):
     col = p.createCollisionShape(p.GEOM_SPHERE, radius=BALL_RADIUS)
     vis = p.createVisualShape(p.GEOM_SPHERE, radius=BALL_RADIUS, rgbaColor=[1, 0.4, 0, 1])
-    body = p.createMultiBody(BALL_MASS, col, vis, [*xy, CONTACT_Z - 0.001])
+    body = p.createMultiBody(BALL_MASS, col, vis, [*xy, z])
     # PyBullet applies a default linear damping (0.04/s) -- an unmodeled
     # drag that BallisticModel's flight time doesn't include, and that
     # quietly drained ~8% of the paddle's work in the energy ledger.
     p.changeDynamics(body, -1, restitution=FLOOR_E, linearDamping=0.0, angularDamping=0.0)
-    p.resetBaseVelocity(body, linearVelocity=[*vxy, -V_PUSH])
+    p.resetBaseVelocity(body, linearVelocity=[*vxy, -v_down])
     return body

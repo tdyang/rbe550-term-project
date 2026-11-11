@@ -13,12 +13,16 @@ to results/<name>.json and prints a summary plus LaTeX table rows.
   robustness  The live planner with roaming obstacles' random turns off
             and on (which its prediction can't foresee), for both
             predictors: how much it degrades when its motion model is wrong.
+  slopes    Sloped floors (terrain.py): the live planner on each terrain
+            with the slope-aware push and with the original flat-floor
+            mirror law, on the same courses, plus flat ground as baseline.
 
 Run:
     python experiments.py planners [--seeds 30]
     python experiments.py redirect [--courses 60]
     python experiments.py density  [--seeds 20]
     python experiments.py robustness [--seeds 60]
+    python experiments.py slopes [--seeds 30] [--terrains flat,decline:3,incline:3]
 """
 
 import argparse
@@ -39,7 +43,8 @@ def _run_quiet(job):
     """One headless simulation run in a worker process. `overrides` patches
     course-generation parameters on the obstacles module (the course cache
     keys on them, so overridden courses never collide with default ones)."""
-    seed, planner, motion, overrides = job
+    seed, planner, motion, overrides, *rest = job
+    run_kwargs = rest[0] if rest else {}
     import importlib
     import obstacles
     import simulation
@@ -48,7 +53,7 @@ def _run_quiet(job):
         setattr(importlib.import_module(module) if module else obstacles, attr, value)
     with contextlib.redirect_stdout(io.StringIO()):
         try:
-            result = simulation.run(seed, planner, motion, headless=True, verbose=False)
+            result = simulation.run(seed, planner, motion, headless=True, verbose=False, **run_kwargs)
         except RuntimeError as e:   # no acceptable course for this seed
             result = {"seed": seed, "planner": planner, "complete": False, "error": str(e)}
     result["overrides"] = {k: list(v) if isinstance(v, tuple) else v for k, v in overrides.items()}
@@ -200,18 +205,66 @@ def exp_robustness(n_seeds):
               f"   {oob:10d}   {lost:10d}     {s['time_s']:6.1f}")
 
 
+SLOPE_STAGES = "flat,decline:3,incline:3,decline:6,incline:6,decline:10,incline:10,rolling:6,rolling:10"
+
+
+def exp_slopes(n_seeds, terrains, planner="dwa"):
+    """Each terrain with both pushes on the same seeds' courses. 'landing'
+    is how far each contact came down from where the previous push aimed
+    it (the planner's intended point), so it isolates the dribble from the
+    planning."""
+    jobs = [(s, planner, "roam", {}, {"terrain": t, "push": push})
+            for t in terrains for push in ("aware", "mirror") for s in range(n_seeds)]
+    rows = _pool_map(_run_quiet, jobs)
+    _save("slopes" if ",".join(terrains) == SLOPE_STAGES else "slopes_" + "_".join(t.replace(":", "") for t in terrains), rows)
+    print_slopes(rows, terrains)
+
+
+def print_slopes(rows, terrains):
+    print(f"\n{'terrain':12s} {'push':6s} done   coll  out-of-bnds  lost  landing mean/p90 (mm)  tilt  v_down (m/s)  time(s)")
+    table = []
+    for t in terrains:
+        for push in ("aware", "mirror"):
+            sel = [r for r in rows if r.get("terrain") == t and r.get("push") == push]
+            if not sel:
+                continue
+            s = summarize_runs(sel)
+            ran = [r for r in sel if "time_s" in r]
+            oob = sum(1 for r in sel if r.get("outcome") == "out_of_bounds")
+            lost = sum(1 for r in sel if r.get("outcome") == "dribble_lost")
+            land = [r["landing_err_mean"] for r in ran if r["landing_err_mean"] == r["landing_err_mean"]]
+            p90 = [r["landing_err_p90"] for r in ran if r["landing_err_p90"] == r["landing_err_p90"]]
+            tilt = max((r["paddle_tilt_max_deg"] for r in ran), default=float("nan"))
+            vd = [r for r in ran if r["v_down_min"] == r["v_down_min"]]
+            vds = (f"{min(r['v_down_min'] for r in vd):.2f}-{max(r['v_down_max'] for r in vd):.2f}" if vd else "  2.20 (fixed)")
+            print(f"{t:12s} {push:6s} {s['done']:2d}/{s['n']:<2d} {s['collisions']:5d} {oob:8d}     {lost:4d}"
+                  f"     {1000 * _mean(land):5.1f} / {1000 * _mean(p90):5.1f}      {tilt:4.0f}  {vds:>12s}  {s['time_s']:6.1f}")
+            table.append((t, push, s, oob, lost, 1000 * _mean(land), tilt))
+    print("\n% LaTeX rows: terrain & push & done & collisions & out of bounds & dribble lost & landing error (mm) & max tilt")
+    for t, push, s, oob, lost, land, tilt in table:
+        print(f"{t} & {push} & {s['done']}/{s['n']} & {s['collisions']} & {oob} & {lost} & {land:.1f} & {tilt:.0f} \\\\")
+
+
 def main():
+    global WORKERS
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("experiment", choices=["planners", "redirect", "density", "robustness"])
+    parser.add_argument("experiment", choices=["planners", "redirect", "density", "robustness", "slopes"])
     parser.add_argument("--seeds", type=int, default=None, help="seeds per configuration")
     parser.add_argument("--courses", type=int, default=60, help="raw courses for the redirect ablation")
+    parser.add_argument("--terrains", type=str, default=SLOPE_STAGES,
+                        help="comma-separated terrains for the slopes experiment")
+    parser.add_argument("--workers", type=int, default=None, help=f"worker processes (default {WORKERS})")
     args = parser.parse_args()
+    if args.workers:
+        WORKERS = args.workers
     if args.experiment == "planners":
         exp_planners(args.seeds or 30)
     elif args.experiment == "redirect":
         exp_redirect(args.courses)
     elif args.experiment == "robustness":
         exp_robustness(args.seeds or 60)
+    elif args.experiment == "slopes":
+        exp_slopes(args.seeds or 30, args.terrains.split(","))
     else:
         exp_density(args.seeds or 20)
 

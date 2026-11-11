@@ -370,31 +370,48 @@ def generate_course(rng, motion="oscillate"):
     return obstacles
 
 
-def spawn_obstacles(obstacles, t=0.0):
+def _sink(obs, terrain):
+    """How far below the floor an obstacle's base reaches, so that on a
+    slope no side of it floats above the floor: its footprint's reach
+    times the steepest slope under it, plus a little."""
+    if terrain is None or terrain.flat:
+        return 0.0
+    reach = math.hypot(obs.hx, obs.hy) + obs.amplitude
+    return reach * math.tan(math.radians(terrain.max_slope_deg())) + 0.02
+
+
+def _base_z(obs, x, y, terrain):
+    return 0.0 if terrain is None else terrain.height(x, y)
+
+
+def spawn_obstacles(obstacles, t=0.0, terrain=None):
     """Spawns each obstacle at its position at time t (t=0 by default,
-    which is also every static obstacle's position at any time)."""
+    which is also every static obstacle's position at any time), standing
+    upright on the floor (terrain: a sloped terrain.Terrain, or None for
+    the original flat floor) with its base sunk into a slope."""
     color = {"crate": [0.6, 0.4, 0.2, 1], "pillar": [0.5, 0.5, 0.55, 1], "wall": [0.7, 0.2, 0.2, 1]}
     moving_tint = [1.0, 1.0, 0.3, 1]   # a faint yellow wash so moving obstacles read as distinct on sight
     body_ids = []
     for obs in obstacles:
         quat = p.getQuaternionFromEuler([0, 0, obs.yaw])
-        z = obs.height / 2
+        sink = _sink(obs, terrain)
+        z = obs.height / 2 + sink / 2   # half its full height, the sunk part included
         rgba = color[obs.kind]
         if obs.moving:
             rgba = [min(1.0, 0.6 * c + 0.4 * m) for c, m in zip(rgba, moving_tint)]
         if obs.kind == "pillar":
-            col = p.createCollisionShape(p.GEOM_CYLINDER, radius=obs.hx, height=obs.height)
-            vis = p.createVisualShape(p.GEOM_CYLINDER, radius=obs.hx, length=obs.height, rgbaColor=rgba)
+            col = p.createCollisionShape(p.GEOM_CYLINDER, radius=obs.hx, height=2 * z)
+            vis = p.createVisualShape(p.GEOM_CYLINDER, radius=obs.hx, length=2 * z, rgbaColor=rgba)
         else:
             half = [obs.hx, obs.hy, z]
             col = p.createCollisionShape(p.GEOM_BOX, halfExtents=half)
             vis = p.createVisualShape(p.GEOM_BOX, halfExtents=half, rgbaColor=rgba)
         x, y = obs.position_at(t)
-        body_ids.append(p.createMultiBody(0, col, vis, [x, y, z], quat))
+        body_ids.append(p.createMultiBody(0, col, vis, [x, y, _base_z(obs, x, y, terrain) + z - sink], quat))
     return body_ids
 
 
-def move_obstacles(obstacles, body_ids, t):
+def move_obstacles(obstacles, body_ids, t, terrain=None):
     """Repositions every moving obstacle's already-spawned body to its
     position at time t; static obstacles are skipped (their body never
     needs to move). Call once per simulation step with the real elapsed
@@ -404,4 +421,6 @@ def move_obstacles(obstacles, body_ids, t):
             continue
         x, y = obs.position_at(t)
         quat = p.getQuaternionFromEuler([0, 0, obs.yaw])
-        p.resetBasePositionAndOrientation(bid, [x, y, obs.height / 2], quat)
+        sink = _sink(obs, terrain)
+        z = _base_z(obs, x, y, terrain) + obs.height / 2 - sink / 2
+        p.resetBasePositionAndOrientation(bid, [x, y, z], quat)
