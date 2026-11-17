@@ -369,8 +369,10 @@ class LivePlanner:
 
     def _clearance(self, sensed, xy):
         """Rough distance from xy to the nearest obstacle's bounding circle,
-        for picking the least-bad arm angle when none is fully clear."""
-        return min(math.hypot(xy[0] - s.x, xy[1] - s.y) - s.obs.radius for s in sensed)
+        for picking the least-bad arm angle when none is fully clear.
+        Infinite on an empty course (the obstacle-free baseline), where only
+        the side lines can rule an angle out."""
+        return min((math.hypot(xy[0] - s.x, xy[1] - s.y) - s.obs.radius for s in sensed), default=math.inf)
 
     def plan_contact(self, t, ball_xy, phi, flight_time):
         """Replans from the current sensed state and returns where the ball
@@ -648,6 +650,8 @@ class LivePlanner:
                     least_out, least_out_by = (target, cand), out_by
         for v in preferred_violations or ["none"]:
             self.binding[v] += 1
+        if not best and fallback:
+            self.binding["no_clear_angle"] += 1   # took the least-bad angle: nothing reachable was fully clear
         if not (best or fallback):
             self.binding["forced_out_of_bounds"] += 1
         return best or fallback or least_out or (ball_xy, phi)

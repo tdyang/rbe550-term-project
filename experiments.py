@@ -7,9 +7,18 @@ to results/<name>.json and prints a summary plus LaTeX table rows.
   redirect  Objective 4 ablation: the full planner vs. a no-redirect
             baseline (ball rigidly beside the chassis) on the same raw
             courses, with why each failure happened.
-  density   Objective 5: completion, collisions, path overhead, and
-            redirect frequency vs. obstacle count, from an obstacle-free
-            baseline (0 obstacles) up.
+  density   Objective 5: completion (with 95% intervals), dribble cycles
+            survived, collisions, path overhead, and redirect frequency vs.
+            obstacle count, from an obstacle-free baseline (0 obstacles)
+            up; also writes figures/density.png. --terrain runs it on a
+            sloped floor, --counts picks the obstacle counts, --lookahead K
+            adds the live planner with K-bounce lookahead as another line.
+  density-plot  Reprint the density table and redraw its figure from
+            the saved results without rerunning (same --terrain/--lookahead).
+  lookahead Stretch goal 2: the live planner at each lookahead depth on
+            the same courses -- outcomes, how often no arm angle was fully
+            clear, replan cost vs. the dribble cycle, and courses gained or
+            lost against depth 1. Needs live_planning.LOOKAHEAD_BOUNCES.
   robustness  The live planner with roaming obstacles' random turns off
             and on (which its prediction can't foresee), for both
             predictors: how much it degrades when its motion model is wrong.
@@ -21,6 +30,10 @@ Run:
     python experiments.py planners [--seeds 30]
     python experiments.py redirect [--courses 60]
     python experiments.py density  [--seeds 20]
+    python experiments.py density-plot
+    python experiments.py density --terrain incline:6 --counts 0,4,8
+    python experiments.py lookahead [--seeds 60] [--depths 1,2,3]
+    python experiments.py density --lookahead 2
     python experiments.py robustness [--seeds 60]
     python experiments.py slopes [--seeds 30] [--terrains flat,decline:3,incline:3]
 """
@@ -50,7 +63,10 @@ def _run_quiet(job):
     import simulation
     for name, value in overrides.items():
         module, _, attr = name.rpartition(".")   # "live_planning.PREDICTION", or a bare obstacles attribute
-        setattr(importlib.import_module(module) if module else obstacles, attr, value)
+        target = importlib.import_module(module) if module else obstacles
+        if not hasattr(target, attr):   # a typo or unimplemented knob would otherwise change nothing, silently
+            raise AttributeError(f"override {name!r}: {target.__name__} has no attribute {attr!r}")
+        setattr(target, attr, value)
     with contextlib.redirect_stdout(io.StringIO()):
         try:
             result = simulation.run(seed, planner, motion, headless=True, verbose=False, **run_kwargs)
@@ -163,27 +179,270 @@ def exp_redirect(n_courses):
     print(f"\n% LaTeX: full {len(full_ok)}/{len(rows)}, no-redirect {len(base_ok)}/{len(rows)}, rescued {len(rescued)}")
 
 
-def exp_density(n_seeds):
-    counts = [0, 2, 4, 6, 8]
-    jobs = [(s, p, "roam", {"N_OBSTACLES_RANGE": (n, n)}) for n in counts for p in ("dwa", "oracle")
-            for s in range(n_seeds)]
-    rows = _pool_map(_run_quiet, jobs)
-    _save("density", rows)
-    print(f"\n{'drawn':>5s} {'planner':7s} {'actual':>6s} {'done':>6s} {'coll/run':>8s} {'overhead':>8s} "
-          f"{'time':>6s} {'redirect':>8s}")
-    for n in counts:
-        for p in ("dwa", "oracle"):
-            sel = [r for r in rows if r["planner"] == p and r["overrides"]["N_OBSTACLES_RANGE"][0] == n]
+DENSITY_COUNTS = [0, 2, 4, 6, 8]
+LOOKAHEAD_KNOB = "live_planning.LOOKAHEAD_BOUNCES"
+REPLAN_BUDGET_MS = 300.0   # about one dribble cycle
+VARIANT_STYLE = {"dwa": ("D* Lite + DWA (live)", "#2a78d6", "o"),
+                 "oracle": ("Oracle (offline)", "#eb6834", "s")}
+LOOKAHEAD_STYLE = ("#1baf7a", "^")   # third categorical slot, for the lookahead line
+
+
+def _variant(r):
+    return r.get("variant", r["planner"])
+
+
+def _drawn(r):
+    return r["overrides"]["N_OBSTACLES_RANGE"][0]
+
+
+def variant_label(v):
+    if v in VARIANT_STYLE:
+        return VARIANT_STYLE[v][0]
+    return f"D* Lite + DWA, {v.split('_la')[-1]}-bounce lookahead"
+
+
+def variant_style(v):
+    _, color, marker = VARIANT_STYLE.get(v, (None, *LOOKAHEAD_STYLE))
+    return dict(color=color, marker=marker)
+
+
+def density_variants(lookahead=None):
+    """(name, planner, extra overrides) for each line of the sweep. With a
+    lookahead depth, every job pins the depth explicitly, the plain live
+    planner at 1: pool workers are reused, so a depth set by one job would
+    otherwise leak into the next."""
+    if not lookahead:
+        return [("dwa", "dwa", {}), ("oracle", "oracle", {})]
+    return [("dwa", "dwa", {LOOKAHEAD_KNOB: 1}), (f"dwa_la{lookahead}", "dwa", {LOOKAHEAD_KNOB: lookahead}),
+            ("oracle", "oracle", {LOOKAHEAD_KNOB: 1})]
+
+
+def density_name(terrain="flat", lookahead=None):
+    parts = ["density"] + ([terrain.replace(":", "")] if terrain != "flat" else []) \
+        + ([f"la{lookahead}"] if lookahead else [])
+    return "_".join(parts)
+
+
+def wilson(k, n, z=1.96):
+    """95% Wilson score interval for k successes in n trials -- well-behaved
+    at 0/n and n/n, unlike the normal approximation."""
+    if n == 0:
+        return float("nan"), float("nan")
+    p = k / n
+    centre = (p + z * z / (2 * n)) / (1 + z * z / n)
+    half = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / (1 + z * z / n)
+    return max(0.0, centre - half), min(1.0, centre + half)
+
+
+def density_table(rows):
+    """One summary per (obstacles drawn, variant), with the proposal's
+    Objective 5 metrics: completion, dribble cycles survived, path-length
+    overhead (against the 6 m straight line and against the same
+    variant's obstacle-free run), collisions, and redirect frequency."""
+    counts = sorted({_drawn(r) for r in rows})
+    out = []
+    for v in dict.fromkeys(_variant(r) for r in rows):
+        base = None
+        for n in counts:
+            sel = [r for r in rows if _variant(r) == v and _drawn(r) == n]
+            if not sel:
+                continue
             s = summarize_runs(sel)
-            redirect = s["binding_obstacle"] if p == "dwa" else s["redirect_forced"]
-            print(f"{n:5d} {p:7s} {s['obstacles']:6.1f} {s['done']:3d}/{s['n']:<2d} "
-                  f"{s['collisions'] / max(s['n'], 1):8.2f} {s['overhead_pct']:7.1f}% {s['time_s']:6.1f} {redirect:8.0%}")
-    print("\n% LaTeX rows: drawn & actual & D*Lite+DWA done & coll/run & overhead & oracle done & overhead")
+            ran = [r for r in sel if "time_s" in r]
+            lo, hi = wilson(s["done"], s["n"])
+            outcomes = {k: sum(1 for r in sel if r.get("outcome") == k)
+                        for k in ("finished", "timeout", "out_of_bounds", "dribble_lost")}
+            outcomes["no_plan"] = s["no_plan"]
+            attempts = [r["course_attempts"] for r in ran if "course_attempts" in r]
+            row = {"drawn": n, "variant": v, "n": s["n"], "done": s["done"], "done_lo": lo, "done_hi": hi,
+                   "obstacles": s["obstacles"], "moving": s["moving"],
+                   "course_attempts": _mean(attempts),
+                   "cycles": _mean(r["contacts"] for r in ran),
+                   "cycles_failed": _mean(r["contacts"] for r in ran if not r.get("complete")),
+                   "coll_per_run": s["collisions"] / len(ran) if ran else float("nan"),
+                   "runs_with_collision": s["runs_with_collision"],
+                   "overhead_median_pct": s["overhead_median_pct"], "time_s": s["time_s"],
+                   "redirect": s["redirect_forced"] if v == "oracle" else s["binding_obstacle"],
+                   **outcomes}
+            if n == 0:
+                base = row["overhead_median_pct"]
+            row["overhead_vs_base_pp"] = row["overhead_median_pct"] - base if base is not None else float("nan")
+            out.append(row)
+    return out
+
+
+def print_density(rows):
+    table = density_table(rows)
+    terrains = sorted({r.get("terrain", "flat") for r in rows if "terrain" in r}) or ["flat"]
+    print(f"\nterrain: {', '.join(terrains)}")
+    print(f"{'drawn':>5s} {'variant':9s} {'actual':>6s} {'draws':>5s} {'done':>6s} {'95% CI':>11s} "
+          f"{'cycles':>6s} {'coll/run':>8s} {'over.':>6s} {'vs 0':>6s} {'time':>5s} {'redir':>5s}  fail: TO/OOB/lost/no-plan")
+    for t in table:
+        print(f"{t['drawn']:5d} {t['variant']:9s} {t['obstacles']:6.1f} {t['course_attempts']:5.1f} "
+              f"{t['done']:3d}/{t['n']:<2d} {100 * t['done_lo']:4.0f}-{100 * t['done_hi']:3.0f}%  "
+              f"{t['cycles']:6.0f} {t['coll_per_run']:8.2f} {t['overhead_median_pct']:5.1f}% {t['overhead_vs_base_pp']:+5.1f}"
+              f" {t['time_s']:5.1f} {t['redirect']:5.0%}  {t['timeout']}/{t['out_of_bounds']}/{t['dribble_lost']}/{t['no_plan']}")
+    by = {(t["drawn"], t["variant"]): t for t in table}
+    counts = sorted({t["drawn"] for t in table})
+    print("\n% LaTeX rows: obstacles (actual) & live done & cycles & coll/run & overhead & oracle done & overhead & redirect (live / oracle)")
     for n in counts:
-        d = summarize_runs([r for r in rows if r["planner"] == "dwa" and r["overrides"]["N_OBSTACLES_RANGE"][0] == n])
-        o = summarize_runs([r for r in rows if r["planner"] == "oracle" and r["overrides"]["N_OBSTACLES_RANGE"][0] == n])
-        print(f"{n} & {d['obstacles']:.1f} & {d['done']}/{d['n']} & {d['collisions'] / d['n']:.2f} & "
-              f"{d['overhead_pct']:.1f}\\% & {o['done']}/{o['n']} & {o['overhead_pct']:.1f}\\% \\\\")
+        d, o = by.get((n, "dwa")), by.get((n, "oracle"))
+        if d is None or o is None:
+            continue
+        print(f"{n} ({d['obstacles']:.1f}) & {d['done']}/{d['n']} & {d['cycles']:.0f} & {d['coll_per_run']:.2f} & "
+              f"{d['overhead_median_pct']:.0f}\\% & {o['done']}/{o['n']} & {o['overhead_median_pct']:.0f}\\% & "
+              f"{100 * d['redirect']:.0f}\\% / {100 * o['redirect']:.0f}\\% \\\\")
+    for v in dict.fromkeys(t["variant"] for t in table):
+        if v in VARIANT_STYLE:
+            continue
+        print(f"\n% LaTeX rows ({variant_label(v)}): obstacles & done & cycles & coll/run & overhead")
+        for n in counts:
+            d = by.get((n, v))
+            if d is not None:
+                print(f"{n} & {d['done']}/{d['n']} & {d['cycles']:.0f} & {d['coll_per_run']:.2f} & "
+                      f"{d['overhead_median_pct']:.0f}\\% \\\\")
+    return table
+
+
+def plot_density(rows, out_paths):
+    """Completion, collisions, and path overhead vs. obstacle count, one
+    line per variant -- three small panels sharing an x axis rather than
+    one chart with several y scales."""
+    try:
+        import matplotlib
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+    except ImportError:
+        print("matplotlib not installed (pip install matplotlib); skipping the figure")
+        return
+    table = density_table(rows)
+    counts = sorted({t["drawn"] for t in table})
+    ink, muted, grid = "#0b0b0b", "#52514e", "#e4e3df"
+    plt.rcParams.update({"font.family": "serif", "font.size": 8, "axes.edgecolor": muted,
+                         "axes.labelcolor": ink, "xtick.color": muted, "ytick.color": muted})
+    fig, axes = plt.subplots(1, 3, figsize=(7.0, 2.1), sharex=True)
+    panels = [("Courses finished (%)", lambda t: 100 * t["done"] / t["n"]),
+              ("Collisions per run", lambda t: t["coll_per_run"]),
+              ("Median path overhead (%)", lambda t: t["overhead_median_pct"])]
+    for ax, (title, value) in zip(axes, panels):
+        for v in dict.fromkeys(t["variant"] for t in table):
+            sel = [t for t in table if t["variant"] == v]
+            xs, ys = [t["drawn"] for t in sel], [value(t) for t in sel]
+            style = variant_style(v)
+            ax.plot(xs, ys, lw=2, ms=5, mec="white", mew=1, label=variant_label(v), **style)
+            if title.startswith("Courses"):
+                ax.fill_between(xs, [100 * t["done_lo"] for t in sel], [100 * t["done_hi"] for t in sel],
+                                color=style["color"], alpha=0.12, lw=0)
+        ax.set_title(title, fontsize=8, color=ink, loc="left")
+        ax.set_xticks(counts)
+        ax.set_xlabel("Obstacles on course")
+        ax.grid(axis="y", color=grid, lw=0.6)
+        ax.spines[["top", "right"]].set_visible(False)
+        ax.set_ylim(bottom=0)
+    axes[0].set_ylim(0, 105)
+    axes[0].legend(frameon=False, fontsize=7, loc="lower left")
+    fig.tight_layout(pad=0.4, w_pad=1.2)
+    for path in out_paths:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        fig.savefig(path, dpi=300)
+        print(f"figure: {path}")
+    plt.close(fig)
+
+
+def density_figures(name):
+    return [os.path.join(HERE, "figures", f"{name}.png"),
+            os.path.join(HERE, "project_final", "figures", f"{name}.png")]
+
+
+def _require_lookahead():
+    import live_planning
+    if not hasattr(live_planning, "LOOKAHEAD_BOUNCES"):
+        raise SystemExit("live_planning.LOOKAHEAD_BOUNCES not found: implement the multi-bounce lookahead "
+                         "(depth 1 = the current behaviour) before running a lookahead experiment")
+
+
+def _check_terrain(terrain):
+    from terrain import Terrain
+    Terrain(terrain)   # fail here, once, on a bad spec -- not in every worker
+
+
+def exp_density(n_seeds, terrain="flat", counts=DENSITY_COUNTS, lookahead=None):
+    """Objective 5. The 0-obstacle row is the obstacle-free baseline (one
+    empty course, so its seeds repeat the same run -- kept for a uniform
+    table). Course draws rejected for having no static route are counted
+    in course_attempts: denser courses are filtered harder, so completion
+    is over courses with at least a static route, not over all draws.
+    terrain runs the whole sweep on a sloped floor (terrain.py); lookahead
+    adds the live planner with that many bounces of lookahead as a line."""
+    _check_terrain(terrain)
+    if lookahead:
+        _require_lookahead()
+    variants = density_variants(lookahead)
+    jobs, names = [], []
+    for n in counts:
+        for name, planner, extra in variants:
+            for s in range(n_seeds):
+                jobs.append((s, planner, "roam", {"N_OBSTACLES_RANGE": (n, n), **extra}, {"terrain": terrain}))
+                names.append(name)
+    rows = _pool_map(_run_quiet, jobs)
+    for row, name in zip(rows, names):
+        row["variant"] = name
+    name = density_name(terrain, lookahead)
+    _save(name, rows)
+    print_density(rows)
+    plot_density(rows, density_figures(name))
+
+
+def replot_density(terrain="flat", lookahead=None):
+    name = density_name(terrain, lookahead)
+    with open(os.path.join(RESULTS_DIR, f"{name}.json")) as f:
+        rows = json.load(f)
+    print_density(rows)
+    plot_density(rows, density_figures(name))
+
+
+def exp_lookahead(n_seeds, depths, terrain="flat"):
+    """Stretch goal 2: the live planner (D* Lite + DWA) choosing each
+    landing spot with k bounces of lookahead, for each k in depths, on the
+    same courses. Depth 1 is the one-contact-at-a-time planner."""
+    _require_lookahead()
+    _check_terrain(terrain)
+    jobs = [(s, "dwa", "roam", {LOOKAHEAD_KNOB: d}, {"terrain": terrain}) for d in depths for s in range(n_seeds)]
+    rows = _pool_map(_run_quiet, jobs)
+    _save("lookahead" + ("" if terrain == "flat" else "_" + terrain.replace(":", "")), rows)
+    print_lookahead(rows, depths)
+
+
+def print_lookahead(rows, depths):
+    """Per depth: outcomes, how often no reachable arm angle was fully
+    clear (the case lookahead should prevent), replan cost against the
+    dribble cycle, and courses gained/lost against depth 1 seed by seed."""
+    by_depth = {d: [r for r in rows if r["overrides"][LOOKAHEAD_KNOB] == d] for d in depths}
+    done_at = {d: {r["seed"] for r in sel if r.get("complete")} for d, sel in by_depth.items()}
+    ref = done_at.get(1, set())
+    print(f"\n{'depth':>5s} done   coll  runs-w/coll  OOB  lost  TO  no-clear  forced-out  "
+          f"replan mean/max (ms)  >budget  time(s)  vs depth 1")
+    table = []
+    for d, sel in by_depth.items():
+        s = summarize_runs(sel)
+        ran = [r for r in sel if "time_s" in r]
+        oob = sum(1 for r in sel if r.get("outcome") == "out_of_bounds")
+        lost = sum(1 for r in sel if r.get("outcome") == "dribble_lost")
+        timeout = sum(1 for r in sel if r.get("outcome") == "timeout")
+        no_clear = _mean(r.get("binding_no_clear_angle", 0.0) for r in ran)
+        forced = _mean(r.get("binding_forced_out_of_bounds", 0.0) for r in ran)
+        over_budget = sum(1 for r in ran if r.get("replan_ms_max", 0.0) > REPLAN_BUDGET_MS)
+        gained, lost_vs = len(done_at[d] - ref), len(ref - done_at[d])
+        print(f"{d:5d} {s['done']:2d}/{s['n']:<2d} {s['collisions']:5d} {s['runs_with_collision']:8d}     "
+              f"{oob:3d} {lost:5d} {timeout:3d}   {no_clear:6.1%}     {forced:6.1%}     "
+              f"{s['replan_ms']:6.0f} / {s['replan_ms_max']:6.0f}   {over_budget:5d}   {s['time_s']:6.1f}   "
+              f"+{gained} / -{lost_vs}")
+        table.append((d, s, oob, lost, no_clear, gained, lost_vs))
+    print("\n% LaTeX rows: depth & done & collisions & OOB & lost & no clear angle & replan mean / max & vs depth 1")
+    for d, s, oob, lost, no_clear, gained, lost_vs in table:
+        vs = "---" if d == 1 else f"+{gained} / $-${lost_vs}"
+        print(f"{d} & {s['done']}/{s['n']} & {s['collisions']} & {oob} & {lost} & {100 * no_clear:.1f}\\% & "
+              f"{s['replan_ms']:.0f} / {s['replan_ms_max']:.0f} & {vs} \\\\")
 
 
 def exp_robustness(n_seeds):
@@ -248,11 +507,19 @@ def print_slopes(rows, terrains):
 def main():
     global WORKERS
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("experiment", choices=["planners", "redirect", "density", "robustness", "slopes"])
+    parser.add_argument("experiment", choices=["planners", "redirect", "density", "density-plot", "robustness",
+                                               "slopes", "lookahead"])
     parser.add_argument("--seeds", type=int, default=None, help="seeds per configuration")
     parser.add_argument("--courses", type=int, default=60, help="raw courses for the redirect ablation")
     parser.add_argument("--terrains", type=str, default=SLOPE_STAGES,
                         help="comma-separated terrains for the slopes experiment")
+    parser.add_argument("--terrain", type=str, default="flat",
+                        help="one terrain (e.g. incline:6) for density, density-plot, and lookahead")
+    parser.add_argument("--counts", type=str, default=",".join(map(str, DENSITY_COUNTS)),
+                        help="comma-separated obstacle counts for density (e.g. 0,4,8 for a quick terrain check)")
+    parser.add_argument("--lookahead", type=int, default=None,
+                        help="density/density-plot: add the live planner with this many bounces of lookahead")
+    parser.add_argument("--depths", type=str, default="1,2,3", help="comma-separated depths for lookahead")
     parser.add_argument("--workers", type=int, default=None, help=f"worker processes (default {WORKERS})")
     args = parser.parse_args()
     if args.workers:
@@ -265,8 +532,12 @@ def main():
         exp_robustness(args.seeds or 60)
     elif args.experiment == "slopes":
         exp_slopes(args.seeds or 30, args.terrains.split(","))
+    elif args.experiment == "density-plot":
+        replot_density(args.terrain, args.lookahead)
+    elif args.experiment == "lookahead":
+        exp_lookahead(args.seeds or 60, [int(d) for d in args.depths.split(",")], args.terrain)
     else:
-        exp_density(args.seeds or 20)
+        exp_density(args.seeds or 20, args.terrain, [int(n) for n in args.counts.split(",")], args.lookahead)
 
 
 if __name__ == "__main__":

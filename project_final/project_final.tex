@@ -130,7 +130,7 @@ Live: $\le$1 collision per run on average & Met: 0.43 (0.58 on 60) \\
 Live: mean replan within one dribble cycle ($\approx$300\,ms) & Met: 119\,ms (worst 492\,ms) \\
 Unexplained ball energy $<$1\% of paddle work & Met: 0.06\% mean \\
 Paddle and base within actuator limits & Met by construction \\
-Completion degrades gracefully with density & \textit{Pending (Obj.~5)} \\
+Live completion degrades gracefully with density: $\ge$90\% with no obstacles, and no drop of more than 25 points per two added obstacles & \textit{Pending (Obj.~5, Sec.~\ref{sec:density})} \\
 \bottomrule
 \end{tabular}
 \caption{Success criteria and status.}
@@ -536,17 +536,91 @@ in ball--obstacle collisions. In a typical finished run the paddle did
 1.18\,m/s, and no contact ever hit the tilt limit.
 
 \subsection{Comparison with an Obstacle-Free Baseline (Objective~5)}
-\gap{Run \texttt{python experiments.py density}: completion, collisions,
-path overhead, and redirect frequency vs.\ obstacle count (0, 2, 4, 6, 8),
-the 0-obstacle row being the obstacle-free baseline, for D*~Lite + DWA and
-the oracle. Add a figure of completion and collisions vs.\ density.}
+\label{sec:density}
+The proposal's evaluation asks how performance falls off as the course
+fills up, measured against an obstacle-free baseline. We draw roaming
+courses with exactly 0, 2, 4, 6, and 8 obstacles (20 seeds each; the same
+moving fraction and speeds as elsewhere) and run D*~Lite + DWA and the
+oracle on every one. The 0-obstacle course is the baseline: the same
+robot, dribble, and controller with nothing to avoid. Per density we report
+the proposal's metrics: courses finished (with a 95\% Wilson interval),
+\emph{dribble cycles survived} (paddle contacts before the run ended,
+finished or not), collisions per run, median path length beyond the 6\,m
+straight line, and \emph{redirect frequency}: for the live planner, the
+share of contacts at which an obstacle ruled out the preferred arm angle;
+for the oracle, the share of path points at which both nominal landing
+spots beside the chassis were blocked (Section~\ref{sec:binding}).
+Placement can fail on a crowded course, so we also report the mean number
+of obstacles actually placed. A course is kept only if its static
+obstacles leave a route for the robot with its arm and ball; denser draws
+are rejected more often, so completion is measured over courses with at
+least a static route, not over every draw.
+
+\begin{table}[h]
+\centering
+\small
+\setlength{\tabcolsep}{2.2pt}
+\begin{tabular}{@{}lrrrrrrr@{}}
+\toprule
+& \multicolumn{4}{c}{\textbf{D*~Lite + DWA}} & \multicolumn{2}{c}{\textbf{Oracle}} & \\
+\cmidrule(lr){2-5}\cmidrule(lr){6-7}
+\textbf{Obst.} & \textbf{Done} & \textbf{Cyc.} & \textbf{Coll.} & \textbf{Over.} & \textbf{Done} & \textbf{Over.} & \textbf{Redir.} \\
+\midrule
+0 (--) & --/20 & -- & -- & --\% & --/20 & --\% & --\% / --\% \\
+2 (--) & --/20 & -- & -- & --\% & --/20 & --\% & --\% / --\% \\
+4 (--) & --/20 & -- & -- & --\% & --/20 & --\% & --\% / --\% \\
+6 (--) & --/20 & -- & -- & --\% & --/20 & --\% & --\% / --\% \\
+8 (--) & --/20 & -- & -- & --\% & --/20 & --\% & --\% / --\% \\
+\bottomrule
+\end{tabular}
+\caption{Performance against obstacle density; the 0 row is the
+obstacle-free baseline. Obst.: obstacles drawn (mean placed). Done:
+finished while still dribbling. Cyc.: mean dribble cycles survived.
+Coll.: collisions per run. Over.: median path beyond 6\,m. Redir.:
+redirect frequency, live / oracle.}
+\label{tab:density}
+\end{table}
+\gap{Fill Table~\ref{tab:density} from the ``LaTeX rows'' printed by
+\texttt{python experiments.py density} (or \texttt{density-plot} to reprint
+from \texttt{results/density.json}).}
+
+\begin{figure*}[t]
+\centering
+\IfFileExists{figures/density.png}{%
+\includegraphics[width=\textwidth]{figures/density.png}}{%
+\fbox{\parbox[c][1.6in][c]{0.95\textwidth}{\centering\small
+\texttt{figures/density.png} appears here after \texttt{python experiments.py density}.}}}
+\caption{Completion (left, shaded: 95\% interval), collisions per run
+(middle), and median path overhead (right) against the number of
+obstacles, for the live planner and the oracle. Zero obstacles is the
+obstacle-free baseline.}
+\label{fig:density}
+\end{figure*}
+
+\gap{Interpret Table~\ref{tab:density} and Fig.~\ref{fig:density} once the
+sweep is in: (1) the baseline: does the live planner finish every empty
+course, and what is its overhead with nothing to avoid (its weaving cost
+alone)? (2) where completion starts to fall, and whether it falls
+gradually or drops sharply (the success criterion); (3) which failure mode
+grows with density (timeouts, lost dribbles, out of bounds: the script
+prints the breakdown); (4) whether redirect frequency rises with density
+while the oracle's overhead stays small, i.e.\ the planner absorbs
+obstacles by moving the ball, not by detouring the base; (5) how the
+oracle's no-plan count grows, which bounds how much any planner could
+finish.}
 
 \subsection{Terrain Variation}
 \gap{Planned work (Rudy): dribbling up and down slopes, then over varied
 terrain. Describe the approach and results once implemented. On a slope
 the floor's tilted normal pushes the ball downhill at every bounce and
 changes bounce timing, so the controller's ballistic model and the paddle
-aim must account for terrain height and slope.}
+aim must account for terrain height and slope.
+Results: \texttt{results/slopes.json} (\texttt{python experiments.py
+slopes}), live planner only, slope-aware vs.\ mirror-law push per terrain.
+For whether obstacles and slope compound, \texttt{python experiments.py
+density --terrain incline:6 --counts 0,4,8} (and \texttt{decline:6})
+repeats a reduced density sweep on a slope; compare against the flat rows
+of Table~\ref{tab:density}.}
 
 \subsection{Demonstration}
 \gap{Record and link demo videos (\texttt{--video}): an offline run with
@@ -735,7 +809,16 @@ planner cannot reverse, and its tracking now misses the 5\,cm target by
 1.3\,cm at worst.
 
 \gap{Stretch goal 2 (multi-bounce lookahead): done or not, and what was
-learned.}
+learned. If implemented as \texttt{live\_planning.LOOKAHEAD\_BOUNCES}
+(depth 1 = the current planner), \texttt{python experiments.py lookahead}
+runs depths 1--3 on the same 60 roaming courses and prints LaTeX rows:
+finished, collisions, out of bounds, dribble lost, share of contacts with
+no fully clear arm angle, replan mean/worst against the $\approx$300\,ms
+cycle, and courses gained/lost against depth 1. Expected effect: fewer
+balls pushed out along the side lines, where one-bounce choices let the
+turn-rate limit trap the arm (Section~\ref{sec:results}). The cost to
+report: replan time grows with depth. \texttt{python experiments.py density
+--lookahead 2} adds it as a third line to Fig.~\ref{fig:density}.}
 
 \gap{Stretch goal 3: physical-feasibility discussion (sensing, paddle
 actuator bandwidth, ball tracking). The paddle tilt and speed reported in

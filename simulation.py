@@ -333,6 +333,7 @@ class LiveController:
         # obstacles at all. Whether the moving obstacles then let it
         # through is exactly what a live run finds out.
         self.obstacles, _path, _phis, attempt = cached_solvable_course(seed, motion, ignore_moving=True)
+        self.attempts = attempt   # courses drawn before one passed; rises with density (selection effect)
         self.planner = LivePlanner(self.obstacles, (0.0, 0.0), search)
         n_moving = sum(1 for o in self.obstacles if o.moving)
         print(f"generated a {len(self.obstacles)}-obstacle course ({n_moving} moving) after {attempt} attempt(s); "
@@ -374,7 +375,8 @@ class LiveController:
 
     def summary(self):
         r = self.replan_s
-        return {"replans": self.planner.replans, "no_path_contacts": self.planner.no_path_contacts,
+        return {"course_attempts": self.attempts,
+                "replans": self.planner.replans, "no_path_contacts": self.planner.no_path_contacts,
                 "replan_ms_mean": 1000 * sum(r) / len(r), "replan_ms_max": 1000 * max(r),
                 "expansions": self.planner.dstar.expansions,
                 "cruise_mean": float(np.mean([c for _, c in self.planner.cruise_log])) if self.planner.cruise_log else float("nan"),
