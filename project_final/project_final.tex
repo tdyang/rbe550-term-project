@@ -121,7 +121,7 @@ Offline: ball within 5\,cm of its plan & Not met: 6.3\,cm worst, 0.6\,cm mean \\
 Redirect solves more courses than no-redirect & Met: 25 vs.\ 7 of 60 \\
 Live: $\ge$90\% of roaming courses finished & Met on the 30 shared courses (27); 77\% (46/60) on a wider set \\
 Live: $\le$1 collision per run on average & Met: 0.43 (0.58 on 60) \\
-Live: mean replan within one dribble cycle ($\approx$300\,ms) & Met: 119\,ms (worst 492\,ms) \\
+Live: mean replan within one dribble cycle ($\approx$375\,ms) & Met: 119\,ms (worst 492\,ms) \\
 Unexplained ball energy $<$1\% of paddle work & Met: 0.06\% mean \\
 Paddle and base within actuator limits & Met by construction \\
 Live completion degrades gracefully: $\ge$90\% with no obstacles, no drop over 25 points per two added obstacles & Met, at its limit: 100\% with none; largest drop 25 points (6 to 8) \\
@@ -185,7 +185,7 @@ unmodeled drag the planners' ballistic model ignores.
 
 At each paddle contact the outgoing vertical velocity follows the mirror
 law, $-v_{\text{push}} = -2.2$\,m/s regardless of incoming speed, keeping
-the bounce height constant \cite{buehler1994} at 3.3 contacts per second.
+the bounce height constant \cite{buehler1994} at 2.7 contacts per second.
 The horizontal outgoing velocity $\mathbf{v}_{xy}$ is the planner's push.
 Earlier versions simply overwrote the ball's velocity; the contact is now
 a frictionless rigid-body impact with a much heavier paddle. With incoming
@@ -367,7 +367,7 @@ collisions; its three failures followed obstacle hits or a lost dribble.
 D*~Lite alone timed out 3 times and lost the ball 8 times. The local
 step's price is path length: it keeps stepping clear of approaching
 obstacles instead of waiting, so its median path is 52\% longer than the
-straight line. Live hybrid A* took 5.6\,s per replan against a 300\,ms
+straight line. Live hybrid A* took 5.6\,s per replan against a 375\,ms
 cycle, even with planning time uncharged. The oracle never collides but
 plans only 11 courses; its forward-only motion, time margin, and search
 budget make it a bound on safety, not completion.
@@ -437,7 +437,7 @@ Incremental repair pays off when little changes between replans, as with
 a robot discovering a mostly static map \cite{koenig2005}, not when moving
 obstacles reshape costs near the robot each time. Dijkstra, with no
 heuristic, expands the most and is slowest. All three fit well inside the
-300\,ms dribble cycle, so at this grid size the choice does not limit the
+375\,ms dribble cycle, so at this grid size the choice does not limit the
 robot.
 
 \textbf{Why D*~Lite, then?} We chose it before measuring, because the
@@ -836,7 +836,7 @@ unpredicted turns, which a deeper search cannot anticipate, while its cost
 in replan time is certain.
 
 \textbf{Physical feasibility (stretch goal).} Actuator demands are modest:
-a 300\,ms cycle, at most 24$^\circ$ tilt and 1.2\,m/s on flat ground, and
+a 375\,ms cycle, at most 24$^\circ$ tilt and 1.2\,m/s on flat ground, and
 30$^\circ$, 1.4\,m/s, and a 2.9\,m/s push on 10$^\circ$ slopes. Precision
 matters more: a 1$^\circ$ tilt error moves the landing spot about 2\,cm,
 comparable to the planners' margins. A real robot would also need
