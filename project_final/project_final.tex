@@ -828,8 +828,10 @@ not charged, and active avoidance lengthens paths. The offline body search
 ignores the arm (11 of 60 dense failures), cannot reverse, and misses the
 5\,cm tracking target by 1.3\,cm.
 
-\textbf{Multi-bounce lookahead (stretch goal)} was not implemented; the
-experiment is in place (\texttt{experiments.py lookahead}). The failure it
+\textbf{Multi-bounce lookahead (stretch goal)} was not implemented, so it
+was not evaluated. Only the experiment harness exists
+(\texttt{experiments.py lookahead}); it stops with an error until the
+planner gains a lookahead-depth setting. The failure it
 targets, the ball trapped against a side line, stopped once landing spots
 were kept in bounds (Section~\ref{sec:bounds}); the remaining failures are
 unpredicted turns, which a deeper search cannot anticipate, while its cost
@@ -894,8 +896,7 @@ roaming obstacles it is tested against. Also replaced the velocity
 overwrite with the energy-consistent paddle impact and ledger, added the
 base limits and binding-constraint logging, defined the success criteria,
 built the Objective~5 density evaluation, and recorded the demonstration
-videos. Used Claude Code for coding, debugging,
-running experiments, and editing, as described above.
+videos.
 
 \begin{thebibliography}{99}
 \bibitem{buehler1994} M.~Bühler, D.~E. Koditschek, and P.~J. Kindlmann,
