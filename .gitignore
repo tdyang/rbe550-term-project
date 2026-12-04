@@ -1,0 +1,31 @@
+# Python virtual environments
+.venv/
+venv/
+env/
+ENV/
+
+# Python bytecode / cache
+__pycache__/
+*.pyc
+*.pyo
+
+# Claude Code
+.claude/
+
+# Editor/OS cruft
+.vscode/
+.idea/
+.DS_Store
+
+# PyBullet logs
+*.log
+
+# Recorded run videos
+video_runs/
+
+*.out
+*.synctex.gz
+*.aux
+
+# Cached solved courses (simulation.py)
+.course_cache/
