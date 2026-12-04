@@ -4,6 +4,8 @@ to results/<name>.json and prints a summary plus LaTeX table rows.
 
   planners  Live planners (dwa, dstar, hybrid) and the oracle (offline
             planner with full knowledge) on the same roaming courses.
+  routes    The dwa planner with its global route from D* Lite, or from
+            A* or Dijkstra rerun from scratch every contact.
   redirect  Objective 4 ablation: the full planner vs. a no-redirect
             baseline (ball rigidly beside the chassis) on the same raw
             courses, with why each failure happened.
@@ -101,8 +103,27 @@ def _save(name, rows):
     os.makedirs(RESULTS_DIR, exist_ok=True)
     path = os.path.join(RESULTS_DIR, f"{name}.json")
     with open(path, "w") as f:
-        json.dump(rows, f, indent=1)
+        json.dump(_nan_to_none(rows), f, indent=1, allow_nan=False)
     print(f"raw rows: {path}")
+
+
+def _nan_to_none(x):
+    """NaN is not valid JSON; store it as null."""
+    if isinstance(x, float) and math.isnan(x):
+        return None
+    if isinstance(x, dict):
+        return {k: _nan_to_none(v) for k, v in x.items()}
+    if isinstance(x, (list, tuple)):
+        return [_nan_to_none(v) for v in x]
+    return x
+
+
+def _load(name):
+    """Read rows saved by _save, turning null back into NaN so the
+    summaries treat missing metrics as they did before saving."""
+    with open(os.path.join(RESULTS_DIR, f"{name}.json")) as f:
+        rows = json.load(f)
+    return [{k: float("nan") if v is None else v for k, v in r.items()} for r in rows]
 
 
 def _mean(xs):
@@ -156,6 +177,28 @@ def exp_planners(n_seeds):
         s = summarize_runs([r for r in rows if r["planner"] == p])
         replan = "---" if p == "oracle" else f"{s['replan_ms']:.0f} / {s['replan_ms_max']:.0f}"
         print(f"{p} & {s['done']}/{s['n']} & {s['collisions']} & {s['time_s']:.1f} & {replan} \\\\")
+
+
+def exp_routes(n_seeds):
+    """The dwa planner with three global-route searches on the same roaming
+    courses: D* Lite (incremental repair), and A* and Dijkstra rerun from
+    scratch at every contact. Everything else is shared, so differences in
+    outcome come only from tie-breaking between equally short routes, and
+    the cost of the route itself is what is being compared."""
+    planners = ["dwa", "dwa_astar", "dwa_dijkstra"]
+    rows = _pool_map(_run_quiet, [(s, p, "roam", {}) for p in planners for s in range(n_seeds)])
+    _save("routes", rows)
+    print("\n% route & done & coll & time & route ms mean/max & expansions/replan & replan ms mean/max")
+    for p in planners:
+        ran = [r for r in rows if r["planner"] == p and "time_s" in r]
+        s = summarize_runs([r for r in rows if r["planner"] == p])
+        exp = _mean(r["expansions"] / r["replans"] for r in ran)
+        print(f"{p} & {s['done']}/{s['n']} & {s['collisions']} & {s['time_s']:.1f} & "
+              f"{_mean(r['route_ms_mean'] for r in ran):.2f} / {max(r['route_ms_max'] for r in ran):.1f} & "
+              f"{exp:.0f} & {s['replan_ms']:.0f} / {s['replan_ms_max']:.0f} \\\\")
+    by = {(r["planner"], r["seed"]): r for r in rows}
+    same = sum(1 for sd in range(n_seeds) if len({by[(p, sd)].get("outcome") for p in planners}) == 1)
+    print(f"seeds with the same outcome under all three: {same}/{n_seeds}")
 
 
 def exp_redirect(n_courses):
@@ -395,8 +438,7 @@ def exp_density(n_seeds, terrain="flat", counts=DENSITY_COUNTS, lookahead=None):
 
 def replot_density(terrain="flat", lookahead=None):
     name = density_name(terrain, lookahead)
-    with open(os.path.join(RESULTS_DIR, f"{name}.json")) as f:
-        rows = json.load(f)
+    rows = _load(name)
     print_density(rows)
     plot_density(rows, density_figures(name))
 
@@ -507,7 +549,7 @@ def print_slopes(rows, terrains):
 def main():
     global WORKERS
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("experiment", choices=["planners", "redirect", "density", "density-plot", "robustness",
+    parser.add_argument("experiment", choices=["planners", "routes", "redirect", "density", "density-plot", "robustness",
                                                "slopes", "lookahead"])
     parser.add_argument("--seeds", type=int, default=None, help="seeds per configuration")
     parser.add_argument("--courses", type=int, default=60, help="raw courses for the redirect ablation")
@@ -526,6 +568,8 @@ def main():
         WORKERS = args.workers
     if args.experiment == "planners":
         exp_planners(args.seeds or 30)
+    elif args.experiment == "routes":
+        exp_routes(args.seeds or 30)
     elif args.experiment == "redirect":
         exp_redirect(args.courses)
     elif args.experiment == "robustness":

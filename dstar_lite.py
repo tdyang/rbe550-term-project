@@ -151,3 +151,27 @@ class DStarLite:
             s = nxt
             out.append(s)
         return out
+
+
+class FromScratch(DStarLite):
+    """The same backward search over the same grid and costs, but thrown
+    away and rerun from scratch at every update instead of repaired: A*
+    (octile heuristic toward the robot) or, with heuristic=False, Dijkstra.
+    A baseline for what D* Lite's incremental repair saves; the path it
+    returns is equally optimal."""
+
+    def __init__(self, nx, ny, goals, start, blocked=(), penalty=None, heuristic=True):
+        self.use_h = heuristic
+        super().__init__(nx, ny, goals, start, blocked, penalty)
+
+    def h(self, a, b):
+        return DStarLite.h(a, b) if self.use_h else 0.0
+
+    def update(self, start, blocked, penalty=None):
+        self.blocked, self.penalty = set(blocked), dict(penalty or {})
+        self.start = self.last = start
+        self.g, self.rhs, self.queue, self.queued, self.km = {}, {}, [], {}, 0.0
+        for s in self.goals:
+            self.rhs[s] = 0.0
+            self._push(s)
+        self._compute()

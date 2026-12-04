@@ -37,24 +37,23 @@ Worcester Polytechnic Institute \\[6pt]}
 \hrule
 \vspace{6pt}
 {\small \noindent \textbf{Abstract}---We present a simulated mobile robot
-that dribbles a ball with a paddle end-effector through a cluttered course,
-choosing where each bounce lands so that the ball, the arm, and the
-chassis all stay clear of obstacles. An offline planner searches over
-position, heading, and \emph{time}, then over the arm angle along the
-result, proving a run collision-free in advance when obstacle motion is
-known; a schedule-tracking controller keeps the real run within 6.3\,cm of
-that plan (0.6\,cm on average). Letting the planner choose where the ball
-lands, rather than fixing it beside the chassis, solves 25 of 60 dense
-courses against 7. A live planner handles obstacles that roam at their own
-speeds, turn at random, and bounce off each other and the robot: it senses
-them at every contact, predicts their bounces, routes with D*~Lite, and
-picks each step with a dynamic-window local planner, finishing 27 of 30
-roaming courses against 19 for D*~Lite alone and 9 for hybrid A*
-replanned online. The robot slows in narrow passages, speeds up in the
-open and when chased, and keeps the ball in bounds. Paddle contacts are
-rigid-body impacts whose energy is fully accounted for.
-\gap{Update the abstract with the Objective~5 evaluation and terrain
-results.}}
+that dribbles a ball with a paddle through a cluttered course, choosing
+where each bounce lands so the ball, arm, and chassis all stay clear of
+obstacles. When obstacle motion is known, an offline planner searches over
+position, heading, and time, then over the arm angle, proving the run
+collision-free in advance; a schedule-tracking controller keeps the ball
+within 6.3\,cm of the plan (0.6\,cm on average). Letting the planner choose
+where the ball lands, rather than fixing it beside the chassis, solves 25
+of 60 dense courses against 7. For obstacles that roam, turn at random,
+and bounce off each other and the robot, a live planner senses and
+predicts them at every contact, routes with D*~Lite, and steps with a
+dynamic window, finishing 27 of 30 courses against 19 for D*~Lite alone
+and 9 for hybrid A* replanned online. Paddle contacts are rigid-body
+impacts with full energy accounting. The live planner finishes
+95--100\% of courses with up to six obstacles and 75\% with eight. On
+3--10$^\circ$ slopes and rolling hills, a push that aims through the floor
+bounce finishes 27--30 of 30 courses, where the flat-ground push finishes
+at most one.}
 \vspace{8pt}
 \hrule
 \vspace{10pt}
@@ -62,57 +61,52 @@ results.}}
 
 % =====================================================================
 \section{Introduction}
-A basketball player dribbling through a crowd solves two coupled
-problems at once: where to send the ball next, and where to put their body
-so they can meet it there. Our robot faces the same coupling. Its base
-cannot simply steer around clutter, because it must be at the ball's next
-contact point; when the nominal next bounce is blocked, the robot must
-instead \emph{redirect} the ball to a reachable, collision-free spot and
-plan the base to meet it. The proposal set five objectives: (1) a dribble
-model, (2) a mobile base that dribbles while moving, (3) a static obstacle
-course, (4) a redirect-the-bounce planner, and (5) an evaluation, with a
-stretch goal of obstacles that move during a run.
-
-Objectives~1--3 were complete at the Week~8 status update. This report
-covers the redirect planner and its test against a no-redirect baseline
-(Objective~4), its extension to obstacles moving on a known schedule and
-then to obstacles whose motion must be sensed and predicted (the stretch
-goal), an energy-consistent contact model, mobile-base limits, the success
-criteria we hold the system to, and the evaluation to date (Objective~5).
+A basketball player dribbling through a crowd decides both where to send
+the ball and where to put their body to meet it. Our robot faces the same
+coupling: its base must reach the ball's next contact point, so when the
+nominal bounce is blocked it must \emph{redirect} the ball to a reachable,
+collision-free spot and plan the base to meet it there. The proposal set
+five objectives: (1) a dribble model, (2) a mobile base that dribbles
+while moving, (3) a static obstacle course, (4) a redirect-the-bounce
+planner, and (5) an evaluation, with moving obstacles as a stretch goal.
+Objectives~1--3 were complete at the status update. This report covers
+Objective~4 and its ablation, planning among obstacles with known and then
+unknown motion, an energy-consistent contact model, mobile-base limits,
+the Objective~5 evaluation, and a second stretch goal: slopes and rolling
+hills.
 
 % =====================================================================
 \section{Background and Related Work}
-\textbf{Dribbling.} Bühler, Koditschek, and Kindlmann formalized juggling
-as an intermittent dynamical task and introduced the mirror law, a
-feedback rule whose end-effector motion is a distorted reflection of the
-ball's \cite{buehler1994}. Bätz et al.\ showed basketball dribbling shares
-the same hybrid impact/flight dynamics and demonstrated it on a
-stationary arm \cite{batz2009,batz2009icra}. DribbleBot moved dribbling
-onto a walking quadruped over rough terrain, without discrete obstacles or
-an explicit planning layer \cite{dribblebot2023}.
+\textbf{Dribbling.} Bühler et al.\ formalized juggling as an intermittent
+dynamical task and introduced the mirror law, an end-effector motion that
+distortedly reflects the ball's \cite{buehler1994}. Bätz et al.\ showed
+dribbling shares the same hybrid impact/flight dynamics on a stationary
+arm \cite{batz2009,batz2009icra}, and DribbleBot dribbled with a legged
+robot over rough terrain, without discrete obstacles or a planning layer
+\cite{dribblebot2023}.
 
-\textbf{Planning among obstacles.} Hybrid A* searches a lattice of short
-kinematically feasible arcs over continuous position and heading
-\cite{dolgov2010}; we extend its state with time. D*~Lite incrementally
-repairs a shortest-path solution as edge costs change and the robot
-moves, re-expanding only what the change invalidates \cite{koenig2002}.
-The dynamic window approach selects velocities by forward-simulating
-candidates and scoring progress against clearance \cite{fox1997}, and
-velocity obstacles reason about collisions with moving obstacles in
-velocity space \cite{fiorini1998}. Our live planner pairs a D*~Lite global
-route with a dynamic-window local step, a standard global/local split.
+\textbf{Planning among obstacles.} Dijkstra's algorithm finds shortest
+paths by expanding nodes in order of cost \cite{dijkstra1959}, and A*
+focuses the same search with an admissible heuristic \cite{hart1968}.
+Hybrid A* searches kinematically feasible arcs over continuous position
+and heading \cite{dolgov2010}; we add time to its state. D*~Lite
+\cite{koenig2002,koenig2005} builds on Lifelong Planning A*
+\cite{koenig2004lpa}: it searches backward from the goal and, when edge
+costs change or the robot moves, repairs only the part of the previous
+search the change invalidates, giving the same behavior as Stentz's
+D* \cite{stentz1994} with a simpler algorithm. The dynamic window approach forward-simulates
+candidate velocities and scores progress against clearance \cite{fox1997},
+and velocity obstacles reason about moving obstacles in velocity space
+\cite{fiorini1998}. Our live planner uses the standard global/local split:
+a D*~Lite route with a dynamic-window step.
 
 % =====================================================================
 \section{Success Criteria}
 \label{sec:criteria}
-Prompted by feedback on the status update, we fixed in advance what
-counts as success, so results are judged against targets rather than
-described after the fact. A live run \emph{finishes} only if the robot
-crosses the finish line still dribbling; it otherwise ends the moment the
-dribble does, as \emph{dribble lost} (the ball escaped the paddle),
-\emph{out of bounds}, or \emph{timeout} (120\,s).
-Table~\ref{tab:criteria} lists each criterion and where it stands;
-Section~\ref{sec:results} has the evidence.
+Following status-update feedback, we fixed success criteria in advance
+(Table~\ref{tab:criteria}). A live run \emph{finishes} only if the robot
+crosses the finish line still dribbling; otherwise it ends as
+\emph{dribble lost}, \emph{out of bounds}, or \emph{timeout} (120\,s).
 
 \begin{table}[h]
 \centering
@@ -130,7 +124,7 @@ Live: $\le$1 collision per run on average & Met: 0.43 (0.58 on 60) \\
 Live: mean replan within one dribble cycle ($\approx$300\,ms) & Met: 119\,ms (worst 492\,ms) \\
 Unexplained ball energy $<$1\% of paddle work & Met: 0.06\% mean \\
 Paddle and base within actuator limits & Met by construction \\
-Live completion degrades gracefully with density: $\ge$90\% with no obstacles, and no drop of more than 25 points per two added obstacles & \textit{Pending (Obj.~5, Sec.~\ref{sec:density})} \\
+Live completion degrades gracefully: $\ge$90\% with no obstacles, no drop over 25 points per two added obstacles & Met, at its limit: 100\% with none; largest drop 25 points (6 to 8) \\
 \bottomrule
 \end{tabular}
 \caption{Success criteria and status.}
@@ -141,11 +135,10 @@ Live completion degrades gracefully with density: $\ge$90\% with no obstacles, a
 \section{System Overview}
 Everything runs in PyBullet at 240\,Hz. The ball is a dynamic sphere; the
 chassis, arm, and paddle are kinematic bodies posed every step
-(Fig.~\ref{fig:hero}). The paddle sits over the ball's real position and
-the chassis one arm length ($0.5$\,m) away at the arm angle $\phi$, which
-is also the chassis's yaw: chassis and arm turn together as one rigid
-assembly. Each contact, the planner chooses where the ball lands next and
-$\phi$.
+(Fig.~\ref{fig:hero}). The paddle sits over the ball and the chassis one
+arm length (0.5\,m) away at arm angle $\phi$, which is also the chassis
+yaw: chassis and arm turn as one rigid assembly. At each contact the
+planner chooses where the ball lands next and $\phi$.
 
 \begin{figure}[t]
 \centering
@@ -155,41 +148,26 @@ the orange ball. Tinted obstacles are moving.}
 \label{fig:hero}
 \end{figure}
 
-\textbf{Mobile-base limits.} The chassis may move at most 0.5\,m/s and
-turn at most 90\,$^\circ$/s; because its yaw is $\phi$, the turn-rate
-limit also caps how fast the arm angle can change. The ball's horizontal
-speed is capped at 0.7\,m/s, leaving the arm room to move the ball
-relative to a chassis already at cruise. Both planners enforce all three.
-
-\textbf{Speed that follows the space.} The robot's cruising speed depends
-on how much room it has: 0.15\,m/s with no free space between the chassis
-and the nearest static obstacle, rising linearly to 0.45\,m/s at 0.5\,m or
-more. Only static obstacles count. Narrow passages are fixed geometry,
-and in our first version, slowing down near moving obstacles only gave
-them longer to reach the robot (24 vs.\ 26 of 30 finishes).
+\textbf{Mobile-base limits.} The chassis moves at most 0.5\,m/s and turns
+at most 90\,$^\circ$/s, which also caps how fast $\phi$ can change. The
+ball's horizontal speed is capped at 0.7\,m/s. Both planners enforce all
+three. Cruising speed follows the free space to the nearest \emph{static}
+obstacle: 0.15\,m/s with none, rising linearly to 0.45\,m/s at 0.5\,m.
+Slowing near moving obstacles only gave them longer to reach the robot (24
+vs.\ 26 of 30 finishes), so they do not count.
 
 \textbf{Courses (Objective~3).} Each course draws crates, pillars, and
-walls of random size, position, and orientation for a $6\times3$\,m lane
-(Fig.~\ref{fig:obstacles}), keeping each only if it is at least 0.4\,m
-from every other obstacle's bounding circle. This gives 6.2 obstacles per
-roaming course on average and 4.3 per oscillating course, since an
-oscillating obstacle also reserves its whole sweep. About half the
-obstacles move, in one of two ways:
-\begin{itemize}[leftmargin=*,itemsep=1pt,topsep=2pt]
-\item \emph{Oscillating} across the lane on a known sinusoid
-(0.3--0.6\,m amplitude, 4--8\,s period).
-\item \emph{Roaming}: each obstacle has its own base speed, drawn from
-0.05--0.40\,m/s, so some crawl and some outrun the robot's cruise. It
-turns at random moments (on average every 2.5\,s) by up to
-$\pm120^\circ$, varying its speed by up to $\pm30\%$ of its base. It
-bounces off the course edges, the static obstacles, each other, and the
-robot's chassis, using the chassis's true shape.
-\end{itemize}
-Collisions between obstacles are detected before each step, so they never
-overlap: over 100 roaming courses simulated for 300\,s (303 movers), the
-closest two came was touching (0.002\,mm apart). Turns are drawn from the
-course seed, so runs are reproducible, but no planner sees the turn
-schedule.
+walls of random size, position, and orientation in a $6\times3$\,m lane
+(Fig.~\ref{fig:obstacles}), each at least 0.4\,m from the others: 6.2
+obstacles per roaming course and 4.3 per oscillating course on average.
+About half move, either \emph{oscillating} across the lane on a known
+sinusoid (0.3--0.6\,m amplitude, 4--8\,s period) or \emph{roaming}: each
+has its own base speed (0.05--0.40\,m/s, so some outrun the robot), turns
+at random about every 2.5\,s by up to $\pm120^\circ$ with $\pm30\%$ speed
+changes, and bounces off the course edges, static obstacles, each other,
+and the robot's true chassis shape. Obstacles never overlap, and turns come
+from the course seed, so runs are reproducible, but no planner sees the
+turn schedule.
 
 \begin{figure}[t]
 \centering
@@ -202,168 +180,126 @@ schedule.
 \section{Dribble Model and Energy-Consistent Contact (Objective~1)}
 \label{sec:energy}
 Between contacts the ball is a free projectile, bouncing off the floor
-with PyBullet's restitution model (coefficient 0.85). We removed
-PyBullet's default linear damping (0.04\,s$^{-1}$), an unmodeled drag that
-the planners' ballistic timing model does not include.
+with restitution 0.85. We removed PyBullet's default linear damping, an
+unmodeled drag the planners' ballistic model ignores.
 
-At each paddle contact, the vertical outgoing velocity follows the mirror
-law: $-v_{\text{push}} = -2.2$\,m/s whatever the incoming speed, so the
-bounce height stays constant \cite{buehler1994}. This gives 3.3 contacts
-per second; we slowed it from 3.0\,m/s (4.3 per second) for a more
-deliberate dribble, and much below 2\,m/s the ball would barely return to
-the paddle. The horizontal outgoing velocity $\mathbf{v}_{xy}$ is the
-planner's push. Earlier versions simply overwrote the ball's velocity,
-with no impulse, no paddle work, and no account of where the added energy
-came from. The contact is now a frictionless rigid-body impact between the
-ball and a much heavier paddle. With incoming velocity $\mathbf{v}$,
-desired outgoing velocity $\mathbf{v}'$, and $\Delta\mathbf{v} =
-\mathbf{v}' - \mathbf{v}$, the impulse must lie along the face normal, so
-the paddle face tilts to $\mathbf{n} = \Delta\mathbf{v}/\|\Delta\mathbf{v}\|$
-and is driven at normal speed
+At each paddle contact the outgoing vertical velocity follows the mirror
+law, $-v_{\text{push}} = -2.2$\,m/s regardless of incoming speed, keeping
+the bounce height constant \cite{buehler1994} at 3.3 contacts per second.
+The horizontal outgoing velocity $\mathbf{v}_{xy}$ is the planner's push.
+Earlier versions simply overwrote the ball's velocity; the contact is now
+a frictionless rigid-body impact with a much heavier paddle. With incoming
+velocity $\mathbf{v}$, desired outgoing $\mathbf{v}'$, and $\Delta\mathbf{v}
+= \mathbf{v}' - \mathbf{v}$, the impulse must lie along the face normal, so
+the face tilts to $\mathbf{n} = \Delta\mathbf{v}/\|\Delta\mathbf{v}\|$ and
+is driven at normal speed
 \begin{equation}
 u = \frac{\|\Delta\mathbf{v}\|}{1+e} + \mathbf{v}\cdot\mathbf{n},
 \end{equation}
-with paddle restitution $e = 0.8$. The paddle does work
-$W = m\|\Delta\mathbf{v}\|\,u$, of which
-$\tfrac12 m(1-e^2)(u - \mathbf{v}\cdot\mathbf{n})^2$ is lost in the impact and
-the rest becomes the ball's kinetic energy. Tilting the face is literally
-the proposal's ``alternate hit angle'' redirect; a 30\,$^\circ$ tilt limit and
-3\,m/s paddle-speed limit bound the actuator.
-
-Every run keeps an energy ledger: each step's change in the ball's
-mechanical energy (translational, spin, and potential) is attributed to
-paddle work and impact loss at contacts, floor loss while touching the
-floor, and the integrator's known loss of $\tfrac12 m g^2 \Delta t^2$ per
-step. What is left over is unexplained.
-
-\gap{Optional: figure of the energy ledger over one run (paddle work vs.\
-floor and impact losses).}
+with paddle restitution $e = 0.8$. The paddle does work $W =
+m\|\Delta\mathbf{v}\|\,u$, of which $\tfrac12 m(1-e^2)(u -
+\mathbf{v}\cdot\mathbf{n})^2$ is lost in the impact. Tilting the face is
+the proposal's ``alternate hit angle'' redirect, bounded by a 30\,$^\circ$
+tilt and 3\,m/s speed limit. Every run keeps an energy ledger attributing
+each step's change in ball energy to paddle work, impact loss, floor loss,
+and the integrator's known $\tfrac12 m g^2 \Delta t^2$ per step; the rest
+is unexplained.
 
 % =====================================================================
 \section{Planning}
 
 \subsection{Offline: Space--Time Hybrid A* with Known Obstacle Motion}
 \label{sec:offline}
-When every obstacle's future position is known, the whole run can be
-planned and proven collision-free before it starts. The robot body's
-center is searched over a lattice of $(x, y, \theta, t)$: each edge is a
-0.1\,m forward arc at one of five turning rates, taking as long as the
-cruising speed at that point allows, so the plan slows through narrow
-gaps. Collision checks along each edge use each obstacle's position at
-the interpolated time. A \emph{wait} edge holds the pose while dribbling
-in place, offered only near moving obstacles and capped at 4\,s in total.
-Each search is capped at 200{,}000 node expansions so a hopeless course
-fails fast and is regenerated.
+When every obstacle's future is known, the run can be proven
+collision-free before it starts. The robot body's center is searched over
+$(x, y, \theta, t)$: each edge is a 0.1\,m arc at one of five turning
+rates, taking as long as the local cruising speed allows, and is checked
+against each obstacle's position at the interpolated time. A \emph{wait}
+edge dribbles in place near moving obstacles (at most 4\,s total). Searches
+are capped at 200{,}000 expansions.
 
-A second Dijkstra search over the found path picks $\phi$ at every point
-from 23 candidates, verifying every \emph{transition} between consecutive
-points with position, angle, and time interpolated together. Transitions
-must respect the base speed, turn-rate, and ball speed limits, and each
-moving obstacle is inflated by its peak speed times $\pm0.25$\,s, so a
-small timing error cannot become a collision. Landing spots must stay
-5\,cm inside the side lines and no more than 0.25\,m behind the start
-line.
-
-A plan proven at specific times holds only if the robot keeps to those
-times. At each contact the controller aims the ball at where the plan
-puts the paddle at the \emph{next} contact's time, pushing at whatever
-speed covers that distance, and reads $\phi$ off the same clock.
+A second Dijkstra search over the path picks $\phi$ at every point from 23
+candidates, verifying each \emph{transition} with position, angle, and
+time interpolated together against the speed, turn-rate, and ball-speed
+limits. Moving obstacles are inflated by their peak speed times
+$\pm0.25$\,s to absorb timing error, and landing spots stay 5\,cm inside
+the side lines. At each contact the controller aims the ball where the
+plan puts the paddle at the \emph{next} contact's time and reads $\phi$
+off the same clock, so the robot keeps the plan's schedule.
 
 \subsection{Redirect-the-Bounce and a No-Redirect Baseline (Objective~4)}
 Because the arm-angle search chooses every landing point, redirection
-happens by construction. To test whether it matters, we built the
-baseline suggested in feedback on the status update: the same planner,
-but with the ball rigidly fixed beside the chassis ($\phi = \theta \pm
-90^\circ$, side chosen once per course). The ball's fixed position becomes
-part of the robot's footprint in the body search, which also rejects any
-turn the attached ball could not follow within the speed limits.
+happens by construction. As a baseline we fix the ball beside the chassis
+($\phi = \theta \pm 90^\circ$, side chosen per course); the ball becomes
+part of the body's footprint, and turns the attached ball could not follow
+are rejected.
 
 \subsection{Live: D*~Lite with a Dynamic-Window Local Step}
 \label{sec:live}
-Roaming obstacles turn at random and bounce off each other and the robot,
-so their future is not known in advance. The live planner may only read
-where each obstacle is \emph{now}, through a sensor that estimates velocity
-from two readings 1/60\,s apart (a 60\,Hz camera), and replans at every
-contact.
+Roaming obstacles' futures are unknown, so the live planner reads only
+their current positions, estimating velocity from two readings 1/60\,s
+apart (a 60\,Hz camera), and replans at every contact.
 
-\textbf{Prediction.} At each contact, the planner rolls every obstacle
-forward 2.5\,s from its sensed position and velocity under the obstacles'
-own motion rule: straight lines, bouncing off the edges, the static
-obstacles, and each other. This assumes the robot knows how obstacles
-bounce, but not when they will turn. Without turns, it predicts 2\,s ahead
-to within 0.3\,cm on average, where assuming constant velocity is off by
-12\,cm (54\,cm in bad cases); with random turns, the 95th-percentile error
-2\,s ahead is 41\,cm.
+\textbf{Prediction.} Each obstacle is rolled forward 2.5\,s under the
+obstacles' own motion rule (straight lines, bouncing off edges, static
+obstacles, and each other). The robot thus knows how obstacles bounce but
+not when they turn. Without turns this is accurate to 0.3\,cm at 2\,s,
+against 12\,cm for constant velocity; with turns, the 95th-percentile
+error at 2\,s is 41\,cm.
 
-\textbf{Global route.} The lane is a $70\times31$ grid of 0.1\,m cells.
-D*~Lite \cite{koenig2002} searches backward from every finish-line cell
-over cells the robot body can occupy given the static obstacles. Moving
-obstacles enter only as cost penalties along their predicted sweeps,
-fading over 2.5\,s, so a passable course always has a route. When
-penalties change between readings, only the affected vertices are
-updated. Against plain Dijkstra on 8{,}000 random replans, D*~Lite
+\textbf{Global route.} D*~Lite \cite{koenig2002} searches backward from
+the finish line over a $70\times31$ grid of 0.1\,m cells the body can
+occupy among static obstacles. Moving obstacles add only cost penalties
+along their predicted sweeps, fading over 2.5\,s, so a passable course
+always has a route. Against Dijkstra on 8{,}000 random replans, it
 returned an optimal path every time.
 
-\textbf{Local step.} A dynamic-window step \cite{fox1997} evaluates 33
-body velocities (standing still, plus 16 directions at the cruising speed
-and at an evasive 0.5\,m/s) by rolling each forward 2\,s against the
-predicted obstacles. The cruising speed comes from the free space along
-the next 0.6\,m of route. Velocities that reach a static obstacle within
-0.4\,s, or a moving one within 1.0\,s, are discarded, as are moves that
-would leave no in-bounds landing spot for the ball. The rest are scored
-by progress toward a point 0.3\,m along the route (capped at the cruising
-speed), clearance up to 0.5\,m, time to collision, and a cost for the
-evasive speed. When an obstacle within 1.5\,m is behind the robot,
-closing, and would reach it within 2\,s, the robot is \emph{chased} and
-cruises at the evasive speed instead.
+\textbf{Local step.} A dynamic-window step \cite{fox1997} rolls 33 body
+velocities (standing still, and 16 directions at cruise and at an evasive
+0.5\,m/s) forward 2\,s against the predictions. It discards those reaching
+a static obstacle within 0.4\,s or a moving one within 1.0\,s, or leaving
+no in-bounds landing spot, and scores the rest on progress toward a point
+0.3\,m along the route, clearance up to 0.5\,m, time to collision, and a
+cost for evasive speed. When a closing obstacle within 1.5\,m behind the
+robot would reach it within 2\,s, the robot is \emph{chased} and cruises
+at the evasive speed.
 
-\textbf{Arm angle.} $\phi$ is chosen per contact from the same 23
-candidates: within the turn-rate limit, with the landing point reachable
-within the ball speed limit, 5\,cm inside the side lines, and clear of
-every obstacle's predicted position along the ball's flight and for 1\,s
-after. Of those, the one closest to the current angle wins, with a mild
-preference for the ball beside the chassis and a penalty for landing
-within 0.25\,m of a side line, so the arm starts steering the ball inward
-before it can be trapped against the line. When no candidate is fully
-clear, the fallback is the in-bounds spot with the most room from
-obstacles and the side lines.
+\textbf{Arm angle.} $\phi$ is chosen from the same 23 candidates: within
+the turn-rate limit, reachable within the ball-speed limit, 5\,cm inside
+the side lines, and clear of every predicted obstacle during the flight
+and for 1\,s after. The candidate closest to the current angle wins, with
+a mild preference for the ball beside the chassis and a penalty within
+0.25\,m of a side line so the ball is steered inward before it is trapped.
+If none is fully clear, the in-bounds spot with the most room is used.
 
 \subsection{Logging What Binds}
-To answer whether obstacles or the base's speed limit the robot, both
-planners record what constrained each decision. Offline: at each path
-point, whether both nominal landing spots beside the chassis were blocked
-by obstacles; at each transition, whether the turn-rate, base-speed, or
-ball-speed limit was at least 95\% used. Live: at each contact, which
-constraint ruled out the arm angle the robot would otherwise have
-preferred, and whether the local step gave up progress to keep clear.
+Both planners record what constrained each decision: offline, whether both
+nominal landing spots were blocked and whether a base or ball limit was at
+least 95\% used; live, which constraint ruled out the preferred arm angle
+and whether the local step gave up progress to keep clear.
 
 % =====================================================================
 \section{Results}
 \label{sec:results}
-All runs are headless and deterministic for a given seed. Collisions are
-ground truth: the real chassis and ball against every obstacle's real
-position at the real time, with no planning margin.
+All runs are headless and deterministic per seed. Collisions are ground
+truth: the real chassis and ball against every obstacle's real position,
+with no planning margin.
 
 \subsection{Offline Planner}
 \label{sec:offline-results}
-On the 10-course benchmark (\texttt{planner\_benchmark.py}, oscillating
-obstacles), the planner needed 3.0 course generations on average (worst
-8), took 15.3\,s (worst 49.8\,s), and produced paths 1.7--23.3\% longer
-than the straight line (mean 7.3\%); 7--34\% of path points (mean 20\%)
-were redirected away from the straight-ahead landing spot. Executing 20
-offline plans with the schedule-tracking controller, all 20 finished with
-\textbf{zero overlaps} with any obstacle, and the ball stayed within
-0.6\,cm of its planned position on average. The worst deviation was
-6.3\,cm, missing our 5\,cm target; it was 3.2\,cm before the plan's speed
-varied with clearance, and the sharper speed changes between steps are the
-likely cause. The 99th percentile stayed below 4.5\,cm on every course.
-Before the controller tracked the plan's clock, runs fell 3--19\,s behind
-schedule and 4 of 5 test courses collided with moving obstacles.
+On a 10-course benchmark with oscillating obstacles, the planner needed
+3.0 course generations on average (worst 8), took 15.3\,s (worst
+49.8\,s), and produced paths 7.3\% longer than the straight line on
+average (1.7--23.3\%), redirecting 20\% of path points. Executing 20
+plans, all finished with \textbf{zero overlaps}, and the ball stayed
+within 0.6\,cm of its plan on average. The worst deviation, 6.3\,cm, misses
+our 5\,cm target (it was 3.2\,cm before speed varied with clearance); the
+99th percentile stayed below 4.5\,cm. Before the controller tracked the
+plan's clock, runs fell 3--19\,s behind and 4 of 5 test courses collided.
 
 \subsection{Does Redirecting the Ball Matter?}
-Table~\ref{tab:redirect} plans 60 raw courses (4.3 obstacles, 1.5 moving
-on average) with and without redirection, and records at which stage each
-failure occurred.
+Table~\ref{tab:redirect} plans 60 raw courses (4.3 obstacles, 1.5 moving)
+with and without redirection.
 
 \begin{table}[h]
 \centering
@@ -377,38 +313,31 @@ With redirect    & 25 & 24 & 11 \\
 No redirect      & 7  & 53 & 0 \\
 \bottomrule
 \end{tabular}
-\caption{Objective~4 ablation on 60 raw courses. ``No arm seq.'': a robot
-body path exists but no arm-angle sequence along it.}
+\caption{Objective~4 ablation on 60 raw courses. ``No arm seq.'': a body
+path exists but no arm-angle sequence along it.}
 \label{tab:redirect}
 \end{table}
 
 Redirection more than triples the courses solved: 18 are solved only with
-it and none only without, and where both succeed the paths are the same
-length (6.31 vs.\ 6.30\,m). Most failures are the body search finding no
-route at all. But 11 of the full planner's failures found a body path with
-no workable arm sequence along it: the full planner's body search ignores
-the arm, so it can commit to a route the arm cannot follow.
+it, none only without, and paths are the same length where both succeed
+(6.31 vs.\ 6.30\,m). In 11 failures the body search, which ignores the
+arm, committed to a route the arm could not follow.
 
 \subsection{What Binds: Obstacles or the Base?}
 \label{sec:binding}
-Across the 11 oracle plans on roaming courses, both nominal landing spots
-were blocked by obstacles at 27\% of path points, while the base turn-rate
-and speed limits were never binding and the ball speed limit bound on
-0.4\% of transitions. Live, obstacles ruled out the preferred arm angle at
-10\% of contacts and the side lines at 4\%; the ball-speed limit did so at
-3\% and the turn-rate limit at 0.1\%. The local step gave up progress to
-keep clear at 34\% of contacts, backed away from the route at 3\%, and ran
-from a chasing obstacle at 3\%. At these limits (0.5\,m/s, 90\,$^\circ$/s),
-the bottleneck is where the ball can land among the obstacles, not how fast
-the base can get there.
+In 11 oracle plans on roaming courses, both nominal landing spots were
+blocked at 27\% of path points, while the base limits never bound and the
+ball-speed limit bound on 0.4\% of transitions. Live, obstacles ruled out
+the preferred arm angle at 10\% of contacts, side lines at 4\%, ball speed
+at 3\%, and turn rate at 0.1\%; the local step gave up progress at 34\%,
+backed away at 3\%, and fled a chaser at 3\%. The bottleneck is where the
+ball can land among obstacles, not how fast the base moves.
 
 \subsection{Live Planners Compared}
-Table~\ref{tab:planners} compares the live planners on the same 30 roaming
-courses (6.2 obstacles, 3.2 moving). Only the search changes; sensing,
-prediction, the arm-angle choice, and the controller are shared. Live
-hybrid A* reruns the offline space--time search from scratch at each
-contact against the predictions. The oracle row is the offline planner
-given the obstacles' true future motion on the same courses.
+Table~\ref{tab:planners} compares the live planners on the same 30
+roaming courses; only the search differs. Live hybrid A* reruns the
+offline search from scratch at each contact. The oracle is the offline
+planner given the obstacles' true future motion.
 
 \begin{table}[h]
 \centering
@@ -425,77 +354,173 @@ Hybrid A* (live) & 9/30  & 29 & 71.3 & 19\% & 5635 / 24419 \\
 Oracle           & 11/30 & 0  & 22.3 & 5\%  & --- \\
 \bottomrule
 \end{tabular}
-\caption{Live planners on 30 shared roaming courses. Done: finished
-while still dribbling. Coll.: distinct collisions summed over all runs.
-Time: mean seconds over finished runs. Over.: median path length beyond
-the 6\,m straight line. Replan: mean / worst per contact. The oracle
-found no plan for 19 courses; it never collided on the 11 it planned.}
+\caption{Live planners on 30 roaming courses (6.2 obstacles, 3.2 moving).
+Done: finished while dribbling. Coll.: collisions over all runs. Time:
+mean seconds over finished runs. Over.: median path beyond the 6\,m
+straight line. Replan: mean / worst per contact. The oracle found no plan
+for 19 courses.}
 \label{tab:planners}
 \end{table}
 
 D*~Lite + DWA finished the most courses, fastest, with the fewest
-collisions; its three failures were one lost dribble and two balls knocked
-out of bounds after an obstacle hit them. D*~Lite alone timed out on 3
-courses and lost the ball on 8, 5 of them out of bounds. The price of the local step is path
-length: rather than standing still while waiting for a gap, it keeps
-stepping to stay clear of approaching obstacles, so its median path is
-52\% longer than the straight line. Live hybrid A* needed 5.6\,s per replan
-on average against a 300\,ms dribble cycle; the simulation does not charge
-planning time, so its numbers flatter it, and half its runs timed out. The
-oracle never collides but plans only 11 of 30 courses: its forward-only
-motion, time margin, and search budget make it far more conservative than
-the live planners, so it bounds safety, not completion.
+collisions; its three failures followed obstacle hits or a lost dribble.
+D*~Lite alone timed out 3 times and lost the ball 8 times. The local
+step's price is path length: it keeps stepping clear of approaching
+obstacles instead of waiting, so its median path is 52\% longer than the
+straight line. Live hybrid A* took 5.6\,s per replan against a 300\,ms
+cycle, even with planning time uncharged. The oracle never collides but
+plans only 11 courses; its forward-only motion, time margin, and search
+budget make it a bound on safety, not completion.
+
+\subsection{Search Algorithms Compared}
+\label{sec:search}
+Table~\ref{tab:algos} summarizes every search the project uses. To
+isolate what D*~Lite's incremental repair buys, we replaced only the live
+planner's global route with A* or Dijkstra rerun from scratch at every
+contact, on the same grid, costs, and 30 courses, with the DWA step and
+everything else unchanged (\texttt{experiments.py routes}, run with four
+workers so timings are comparable). All three return equally short
+routes; we checked equal path cost on 300 random replans.
+
+\begin{table}[h]
+\centering
+\small
+\setlength{\tabcolsep}{2.5pt}
+\begin{tabular}{@{}p{1.55cm}p{1.75cm}p{1.6cm}p{2.25cm}@{}}
+\toprule
+\textbf{Search} & \textbf{Space} & \textbf{Replanning} & \textbf{Used for} \\
+\midrule
+Dijkstra & (point, $\phi$); grid & once; from scratch & Offline arm angles; route baseline; D*~Lite check \\
+A* & grid & from scratch & Route baseline \\
+Hybrid A* & $(x,y,\theta,t)$ lattice & once offline; from scratch live & Offline planner and oracle; live variant \\
+D*~Lite & grid, backward & incremental repair & Live global route \\
+DWA & 33 velocities, 2\,s rollout & every contact & Live local step \\
+\bottomrule
+\end{tabular}
+\caption{The searches used in this project.}
+\label{tab:algos}
+\end{table}
+
+\begin{table}[h]
+\centering
+\small
+\setlength{\tabcolsep}{2.5pt}
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+\textbf{Planner} & \textbf{Done} & \textbf{Exp.} & \textbf{Route (ms)} & \textbf{Replan (ms)} \\
+\midrule
+D*~Lite + DWA      & 27/30 & 296 & 72 / 563 & 124 / 705 \\
+A* + DWA           & 27/30 & 435 & 58 / 258 & 119 / 343 \\
+Dijkstra + DWA     & 27/30 & 746 & 83 / 334 & 140 / 456 \\
+\bottomrule
+\end{tabular}
+\caption{The live planner with each global route search (D*~Lite repairs its route; A* and Dijkstra rerun from scratch) under the same DWA step on 30 roaming
+courses. Exp.: node expansions per replan. Route: time to update the
+route, mean / worst. Replan: the whole contact, mean / worst. Timings are
+from one batch and vary by about $\pm$30\% between batches.}
+\label{tab:routes}
+\end{table}
+
+Every seed ended the same way under all three (27 finished, 13
+collisions). This is expected: all three are exact shortest-path searches
+on the same graph, so they return equally short routes, and the route
+only tells the DWA step which way to make progress. They differ in
+\emph{how} they find the route, so the comparison is one of cost
+(Table~\ref{tab:routes}). D*~Lite expands the fewest nodes, 32\% fewer
+than A* and 60\% fewer than Dijkstra, but it is not the fastest: A* from
+scratch takes 58\,ms per route against D*~Lite's 72\,ms, with half the
+worst case. The reason is that the moving obstacles' cost penalties are
+re-predicted at every contact, changing about 150 cells per replan. D*~Lite must
+update every changed cell and its neighbors before searching, and the
+changes sit around the robot, where the old solution matters most.
+Incremental repair pays off when little changes between replans, as with
+a robot discovering a mostly static map \cite{koenig2005}, not when moving
+obstacles reshape costs near the robot each time. Dijkstra, with no
+heuristic, expands the most and is slowest. All three fit well inside the
+300\,ms dribble cycle, so at this grid size the choice does not limit the
+robot.
+
+\textbf{Why D*~Lite, then?} We chose it before measuring, because the
+live setting looked like its textbook case: a robot replanning toward a
+fixed goal as costs change. The experiment tested that assumption, and
+it did not hold here: our costs change too much, too close to the robot,
+at every replan. A* from scratch would serve equally well and is simpler,
+with no state carried between replans. We keep D*~Lite as the default
+only because every other table was run with it; outcomes would not
+change. Its advantage in expansions would show on a larger grid with
+mostly static costs, such as a robot mapping an unknown building.
+
+\textbf{Trade-offs of each search.}
+\begin{itemize}[leftmargin=*,itemsep=1pt,topsep=2pt]
+\item \textbf{Dijkstra.} Pros: simplest, optimal, and needs no heuristic,
+so it suits searches with no good distance estimate, like the offline
+arm-angle sequence over (point, $\phi$) pairs, and makes a trusted
+reference for checking D*~Lite. Cons: explores in every direction, so it
+expands the most nodes.
+\item \textbf{A*.} Pros: optimal with a consistent heuristic, expands far
+less than Dijkstra, and is stateless and easy to verify. Cons: repeats
+all its work every replan, which would hurt on large maps that change
+little.
+\item \textbf{D*~Lite.} Pros: reuses the previous search, so it expands
+the fewest nodes when changes are small and local. Cons: more complex,
+keeps state that must stay consistent (our tie-breaking bug,
+Section~\ref{sec:adapt}), and each changed cell costs work before
+searching, so with many changes per replan it is slower than A*.
+\item \textbf{Hybrid A* (space--time).} Pros: kinematically feasible
+paths, and with known obstacle motion it proves a run collision-free in
+advance (the oracle never collided). Cons: a 4-D search is too slow to
+rerun live (5.6\,s per replan), and it is conservative: it found plans
+for only 11 of 30 roaming courses.
+\item \textbf{D*~Lite alone.} Pros: fast, simple, one search. Cons:
+hard-blocking predicted sweeps closes off the lane on dense courses,
+leaving the robot standing still while obstacles reach it (19 of 30).
+\item \textbf{D*~Lite + DWA.} Pros: the route handles the static map
+and DWA handles moving obstacles at the right time scale, giving the most
+finishes (27 of 30). Cons: no safety guarantee, and constant evasion
+lengthens paths (52\% median overhead).
+\item \textbf{A* + DWA.} Pros: the same routes and outcomes as D*~Lite +
+DWA (27 of 30, 13 collisions), with faster replans (58 vs.\ 72\,ms per
+route, half the worst case) and no state carried between replans, making
+it the best fit for this problem. Cons: the same lack of a safety
+guarantee and long paths, since DWA is unchanged; and it would fall
+behind D*~Lite on a large map where little changes between replans.
+\item \textbf{Dijkstra + DWA.} Pros: the same outcomes with the simplest
+route search. Cons: the slowest of the three (83\,ms per route), as it
+expands 70\% more nodes than A*.
+\end{itemize}
 
 \subsection{Tuning the Live Planner}
-Each change below was kept only if it held up on the same set of courses.
+Each change was kept only if it held up on fixed courses.
 \begin{itemize}[leftmargin=*,itemsep=1pt,topsep=2pt]
-\item \textbf{Giving way earlier.} Rejecting velocities that collide within
-1.0\,s (was 0.6\,s) and valuing clearance up to 0.5\,m at double weight
-raised finishes from 25 to 28 of 30 and cut collisions from 47 to 27 on
-an earlier version of the courses.
-Making backing up cheaper did no better: stepping aside or waiting is
-usually the better escape.
-\item \textbf{Speed from clearance.} With the slower dribble, a fixed
-0.25\,m/s finished 26 of 30 with 25 collisions in 12 runs; speed from
-clearance finished 25 with 21 collisions in only 7 runs.
-\item \textbf{Running when chased.} On 90 courses, the chase speed-up cost
-5 finishes when the top cruise was 0.35\,m/s: the robot could not
-outrun its pursuer. With 0.45\,m/s in the open it added 2 finishes, cut
-collisions by about a quarter, and brought the median run from 37 to
-33\,s, so we kept both.
-\item \textbf{Predicting bounces.} On 90 courses without random turns,
-bounce-aware prediction finished 75 against 72 for constant velocity, and
-adding the longer look-ahead (2\,s local, 2.5\,s route, 1\,s past each
-landing) reached 76 with 37 collisions instead of 50. With constant-velocity
-prediction, looking further ahead had made things worse.
-\item \textbf{Uncertainty margins backfired.} Widening each predicted
-obstacle in proportion to how far ahead it was predicted, every variant
-finished fewer courses (50--70 of 90 against 72): the wider keep-out zones
-pushed the robot toward the side lines, where it lost the ball out of
-bounds. They are off.
-\item \textbf{Shielding the ball} with the chassis from the nearest moving
-obstacle was mixed ($+2$ finishes at one speed, $-4$ at another) and is
-off.
+\item \textbf{Giving way earlier} (1.0\,s collision horizon, doubled
+clearance weight): 25 $\rightarrow$ 28 of 30 finishes, 47
+$\rightarrow$ 27 collisions.
+\item \textbf{Speed from clearance} vs.\ a fixed 0.25\,m/s: one fewer
+finish but collisions in 7 runs instead of 12.
+\item \textbf{Running when chased} with 0.45\,m/s top cruise: +2 of 90
+finishes, about a quarter fewer collisions, median run 37 $\rightarrow$
+33\,s.
+\item \textbf{Bounce-aware prediction} with longer look-ahead: 76 of 90
+finishes and 37 collisions, against 72 and 50 for constant velocity.
+\item \textbf{Rejected:} uncertainty margins on predictions (50--70 of
+90; they crowded the robot against the side lines), and shielding the ball
+with the chassis (mixed).
 \end{itemize}
 
 \subsection{Keeping the Ball in Bounds}
-Watching runs showed the arm itself sometimes bouncing the ball out: driving
-along a side line with the ball on the outside, the turn-rate limit kept
-the arm from swinging it back inward in time, and the fallback for that
-case ignored the boundary. In a 30-run check, 14 runs aimed at least one
-bounce outside the court. With in-bounds landing spots and fallback, moves
-filtered by whether the ball can stay in, the 5\,cm margin, and the
-side-line penalty (Section~\ref{sec:live}), none did. At the same time we
-began ending each run when the dribble ends: previously the robot was
-placed beside the ball even after the dribble was lost, so a ball rolling
-over the finish line counted. On 90 courses, the old count of 84 finishes
-fell to 77 with the bounds fixes and to 71 under honest counting.
+\label{sec:bounds}
+Along a side line with the ball outside, the turn-rate limit could keep
+the arm from swinging it back, and the fallback ignored the boundary: 14
+of 30 runs aimed a bounce out of court. In-bounds landing spots and
+fallback, the 5\,cm margin, and the side-line penalty (Section~\ref{sec:live})
+eliminated this. We also stopped counting a ball that rolled over the
+finish after the dribble was lost; with both changes, 84 of 90 finishes
+became 71.
 
 \subsection{Robustness to Unpredictable Obstacles}
-Table~\ref{tab:robust} runs D*~Lite + DWA on 60 roaming courses with the
-obstacles' random turns off and on, using bounce-aware or constant-velocity
-prediction. With turns on, the planner's model of the obstacles is wrong
-every few seconds.
+Table~\ref{tab:robust} runs D*~Lite + DWA on 60 roaming courses with
+random turns off and on, using bounce-aware or constant-velocity
+prediction. With turns on, the planner's model is wrong every few seconds.
 
 \begin{table}[h]
 \centering
@@ -512,49 +537,34 @@ On  & Constant & 45/60 & 38 & 7 & 7  & 35.9 \\
 \bottomrule
 \end{tabular}
 \caption{Robustness on 60 roaming courses (6.2 obstacles, 3.1 moving).
-OOB: ball out of bounds. Lost: dribble lost. The rest of the failures are
-timeouts.}
+OOB: out of bounds. Lost: dribble lost. Other failures are timeouts.}
 \label{tab:robust}
 \end{table}
 
-Random turns do not hurt: completion is within one course with or without
-them, for either predictor. Bounce-aware prediction finishes as many or
-more courses with fewer collisions in both settings, most clearly without
-turns (54 to 43 collisions), where its model is exact. Seeds 30--59 are
-harder than the 30 shared courses of Table~\ref{tab:planners}: the default
-finishes 19 of them, against 27 of the first 30. Of its 14 failures, 11
-began with an obstacle hitting the ball; the other two balls out of bounds
-were the arm's, and one run timed out.
+Random turns change completion by at most one course for either
+predictor, and bounce-aware prediction finishes as many or more with fewer
+collisions, most clearly without turns (43 vs.\ 54). Seeds 30--59 are
+harder than the first 30 (19 finishes against 27); 11 of their 14
+failures began with an obstacle hitting the ball.
 
 \subsection{Energy Consistency}
-Over 341 live runs, the ledger left on average 0.06\% of paddle work
-unexplained. In the 283 runs where no obstacle struck the ball it closed
-exactly (to $10^{-14}$); the remainder, at most 1.8\%, is energy exchanged
-in ball--obstacle collisions. In a typical finished run the paddle did
-143\,J of work; the floor took 121\,J, impacts 19\,J, and the integrator
-4\,J. Paddle demands stayed modest: at most a 23.9\,$^\circ$ face tilt and
-1.18\,m/s, and no contact ever hit the tilt limit.
+Over 341 live runs the ledger left 0.06\% of paddle work unexplained on
+average. In the 283 runs where no obstacle struck the ball it closed to
+$10^{-14}$; the rest (at most 1.8\%) is energy exchanged in ball--obstacle
+collisions. In a typical run the paddle did 143\,J of work; the floor took
+121\,J, impacts 19\,J, and the integrator 4\,J. The face tilted at most
+23.9\,$^\circ$ and moved at most 1.18\,m/s.
 
 \subsection{Comparison with an Obstacle-Free Baseline (Objective~5)}
 \label{sec:density}
-The proposal's evaluation asks how performance falls off as the course
-fills up, measured against an obstacle-free baseline. We draw roaming
-courses with exactly 0, 2, 4, 6, and 8 obstacles (20 seeds each; the same
-moving fraction and speeds as elsewhere) and run D*~Lite + DWA and the
-oracle on every one. The 0-obstacle course is the baseline: the same
-robot, dribble, and controller with nothing to avoid. Per density we report
-the proposal's metrics: courses finished (with a 95\% Wilson interval),
-\emph{dribble cycles survived} (paddle contacts before the run ended,
-finished or not), collisions per run, median path length beyond the 6\,m
-straight line, and \emph{redirect frequency}: for the live planner, the
-share of contacts at which an obstacle ruled out the preferred arm angle;
-for the oracle, the share of path points at which both nominal landing
-spots beside the chassis were blocked (Section~\ref{sec:binding}).
-Placement can fail on a crowded course, so we also report the mean number
-of obstacles actually placed. A course is kept only if its static
-obstacles leave a route for the robot with its arm and ball; denser draws
-are rejected more often, so completion is measured over courses with at
-least a static route, not over every draw.
+We draw roaming courses with exactly 0, 2, 4, 6, and 8 obstacles (20 seeds
+each) and run D*~Lite + DWA and the oracle on each; the empty course is
+the baseline. We report the proposal's metrics (Table~\ref{tab:density},
+Fig.~\ref{fig:density}): completion with a 95\% Wilson interval, dribble
+cycles survived, collisions per run, median path overhead, and redirect
+frequency (live: contacts where an obstacle ruled out the preferred arm
+angle; oracle: path points with both nominal spots blocked). Courses
+without a static route are redrawn, so dense rows are a filtered set.
 
 \begin{table}[h]
 \centering
@@ -566,23 +576,18 @@ least a static route, not over every draw.
 \cmidrule(lr){2-5}\cmidrule(lr){6-7}
 \textbf{Obst.} & \textbf{Done} & \textbf{Cyc.} & \textbf{Coll.} & \textbf{Over.} & \textbf{Done} & \textbf{Over.} & \textbf{Redir.} \\
 \midrule
-0 (--) & --/20 & -- & -- & --\% & --/20 & --\% & --\% / --\% \\
-2 (--) & --/20 & -- & -- & --\% & --/20 & --\% & --\% / --\% \\
-4 (--) & --/20 & -- & -- & --\% & --/20 & --\% & --\% / --\% \\
-6 (--) & --/20 & -- & -- & --\% & --/20 & --\% & --\% / --\% \\
-8 (--) & --/20 & -- & -- & --\% & --/20 & --\% & --\% / --\% \\
+0 (0.0) & 20/20 & 35 & 0.00 & 0\% & 20/20 & 0\% & 0\% / 0\% \\
+2 (2.0) & 19/20 & 50 & 0.05 & 6\% & 19/20 & 1\% & 5\% / 2\% \\
+4 (4.0) & 19/20 & 67 & 0.15 & 14\% & 11/20 & 1\% & 8\% / 14\% \\
+6 (5.7) & 20/20 & 91 & 0.35 & 48\% & 5/20 & 10\% & 10\% / 22\% \\
+8 (6.5) & 15/20 & 92 & 0.75 & 34\% & 5/20 & 4\% & 10\% / 22\% \\
 \bottomrule
 \end{tabular}
-\caption{Performance against obstacle density; the 0 row is the
-obstacle-free baseline. Obst.: obstacles drawn (mean placed). Done:
-finished while still dribbling. Cyc.: mean dribble cycles survived.
-Coll.: collisions per run. Over.: median path beyond 6\,m. Redir.:
-redirect frequency, live / oracle.}
+\caption{Performance against obstacle density; 0 is the obstacle-free
+baseline. Obst.: drawn (mean placed). Cyc.: mean dribble cycles survived.
+Coll.: per run. Over.: median path beyond 6\,m. Redir.: live / oracle.}
 \label{tab:density}
 \end{table}
-\gap{Fill Table~\ref{tab:density} from the ``LaTeX rows'' printed by
-\texttt{python experiments.py density} (or \texttt{density-plot} to reprint
-from \texttt{results/density.json}).}
 
 \begin{figure*}[t]
 \centering
@@ -591,53 +596,125 @@ from \texttt{results/density.json}).}
 \fbox{\parbox[c][1.6in][c]{0.95\textwidth}{\centering\small
 \texttt{figures/density.png} appears here after \texttt{python experiments.py density}.}}}
 \caption{Completion (left, shaded: 95\% interval), collisions per run
-(middle), and median path overhead (right) against the number of
-obstacles, for the live planner and the oracle. Zero obstacles is the
-obstacle-free baseline.}
+(middle), and median path overhead (right) against obstacle count.}
 \label{fig:density}
 \end{figure*}
 
-\gap{Interpret Table~\ref{tab:density} and Fig.~\ref{fig:density} once the
-sweep is in: (1) the baseline: does the live planner finish every empty
-course, and what is its overhead with nothing to avoid (its weaving cost
-alone)? (2) where completion starts to fall, and whether it falls
-gradually or drops sharply (the success criterion); (3) which failure mode
-grows with density (timeouts, lost dribbles, out of bounds: the script
-prints the breakdown); (4) whether redirect frequency rises with density
-while the oracle's overhead stays small, i.e.\ the planner absorbs
-obstacles by moving the ball, not by detouring the base; (5) how the
-oracle's no-plan count grows, which bounds how much any planner could
-finish.}
+With no obstacles, both planners finish in 13.4\,s over 35 contacts on the
+straight line. The live planner then finishes 19, 19, 20, and 15 of 20 at
+2--8 obstacles, a 25-point drop at eight that meets our criterion at its
+limit; with 20 courses the intervals are wide (53--89\% at eight). No run
+timed out, six of seven failures followed an obstacle striking the robot
+or ball, and replanning stayed cheap (57\,ms mean, 248\,ms worst at
+eight). Collisions grow faster than failures, from 0.05 to 0.75 per run.
+
+The planners absorb obstacles differently. The oracle redirects more as
+the course fills (2\% to 22\%) while its path stays within 10\% of the
+straight line: it moves the ball, not the base. The live planner redirects
+at most 10\% but its path grows 34--48\%: it steps the base aside. The
+oracle found no plan for 1, 9, 15, and 15 courses at 2--8 obstacles, so it
+measures its own conservatism, not what is achievable, though it never
+collided.
 
 \subsection{Terrain Variation}
-\gap{Planned work (Rudy): dribbling up and down slopes, then over varied
-terrain. Describe the approach and results once implemented. On a slope
-the floor's tilted normal pushes the ball downhill at every bounce and
-changes bounce timing, so the controller's ballistic model and the paddle
-aim must account for terrain height and slope.
-Results: \texttt{results/slopes.json} (\texttt{python experiments.py
-slopes}), live planner only, slope-aware vs.\ mirror-law push per terrain.
-For whether obstacles and slope compound, \texttt{python experiments.py
-density --terrain incline:6 --counts 0,4,8} (and \texttt{decline:6})
-repeats a reduced density sweep on a slope; compare against the flat rows
-of Table~\ref{tab:density}.}
+\label{sec:terrain}
+The second stretch goal was uneven ground, built in stages: 3$^\circ$,
+6$^\circ$, and 10$^\circ$ declines and inclines, then rolling hills $h(x)
+= A\,(1-\cos(2\pi x/\lambda))$ with $\lambda = 2$\,m and steepest slope
+6$^\circ$ or 10$^\circ$.
+
+\textbf{Why slopes are hard.} The floor normal leans downhill, so every
+bounce kicks the ball downhill (0.9\,m/s at 10$^\circ$, about the robot's
+whole cruise) and returns less speed upward, while the mirror law leaves
+the ball only 1.3\,cm above the contact plane. With that push the live
+planner finished one sloped course in total (Table~\ref{tab:terrain}):
+downhill the ball ran ahead of the plan, uphill it fell short.
+
+\textbf{Building the floor.} PyBullet's heightfields and meshes gave wrong
+contact normals at internal edges (bounce errors up to 1.2\,m/s on a
+uniform slope), and tilted boxes bounced erratically. Only the infinite
+plane matched a model, so a slope is one rotated plane and hills are one
+plane per 5\,cm chord, with only the plane under the ball enabled.
+Obstacles, chassis, and contact height follow the floor.
+
+\textbf{The slope-aware push.} The paddle aims through the floor bounce. A
+flight model predicts a ballistic fall, a bounce off the local tangent
+plane (calibrated restitution 0.785, with friction carrying spin through),
+and a rise to the next contact plane; Newton's method solves for the
+push's three components so the ball reaches the planner's next contact
+point, peaking 7\,cm above the contact plane. The paddle impact of
+Eq.~(1) delivers any such velocity, and the ledger still closes to
+$10^{-14}$. Three additions came from failed runs: an online estimate of
+floor liveliness raises the aimed arrival speed (bounces on slopes came
+back about 0.08\,m/s slow); the aim and predicted bounce point stay 3\,cm
+inside the course, since on a decline the bounce can lie outside both
+contacts; and the robot drives straight to the predicted catch point
+instead of following the ball's lurching path, which had raised chassis
+collisions from 8 to 38--54 per 30 runs.
+
+\begin{table}[h]
+\centering
+\small
+\setlength{\tabcolsep}{2.6pt}
+\begin{tabular}{@{}lrrrrrr@{}}
+\toprule
+& \multicolumn{4}{c}{\textbf{Slope-aware}} & \multicolumn{2}{c}{\textbf{Mirror law}} \\
+\cmidrule(lr){2-5}\cmidrule(lr){6-7}
+\textbf{Terrain} & \textbf{Done} & \textbf{Coll.} & \textbf{Land.} & \textbf{Tilt} & \textbf{Done} & \textbf{Land.} \\
+\midrule
+Flat & 29/30 & 6 & 3.1 & 20 & 27/30 & 19.4 \\
+3$^\circ$ down & 28/30 & 19 & 4.6 & 23 & 0/30 & 82.8 \\
+3$^\circ$ up & 29/30 & 12 & 3.1 & 22 & 1/30 & 62.4 \\
+6$^\circ$ down & 28/30 & 14 & 6.2 & 28 & 0/30 & 149.4 \\
+6$^\circ$ up & 27/30 & 23 & 3.2 & 28 & 0/30 & 130.3 \\
+10$^\circ$ down & 27/30 & 19 & 7.3 & 30 & 0/30 & 237.3 \\
+10$^\circ$ up & 29/30 & 18 & 4.3 & 30 & 0/30 & -- \\
+Hills, 6$^\circ$ & 27/30 & 16 & 5.5 & 29 & 0/30 & 67.3 \\
+Hills, 10$^\circ$ & 30/30 & 13 & 8.7 & 30 & 0/30 & 76.2 \\
+\bottomrule
+\end{tabular}
+\caption{Live planner on 30 roaming courses per terrain (same courses for
+both pushes). Coll.: over all runs. Land.: mean mm from each contact to
+its aim. Tilt: largest face tilt in degrees (limit 30). On the 10$^\circ$
+incline the mirror-law ball never returned to the paddle.}
+\label{tab:terrain}
+\end{table}
+
+The slope-aware push finished 27--30 of 30 on every terrain, as on flat
+ground; every unfinished run was a timeout or began with an obstacle
+hitting the ball. Contacts landed 3--9\,mm from their aim against
+62--237\,mm for the mirror law. The cost is on the actuator: the push down
+ranges over 2.3--2.9\,m/s, and at 10$^\circ$ the face reaches its
+30$^\circ$ tilt limit on some pushes, making 10$^\circ$ about the steepest
+slope this paddle can handle. The mirror law remains the default on flat
+ground, where all other tables were run.
 
 \subsection{Demonstration}
-\gap{Record and link demo videos (\texttt{--video}): an offline run with
-oscillating obstacles and a live run with roaming obstacles.}
+Three recorded runs accompany this report, all at real-time speed and
+collision-free: the offline planner executing a plan proven collision-free
+among oscillating obstacles (Fig.~\ref{fig:overhead} shows such a plan);
+the live planner on a roaming course of six obstacles, five moving; and
+the slope-aware push over 10$^\circ$ rolling hills with roaming obstacles.
+Each is reproduced with
+\texttt{simulation.py --speed 1 --video}: \texttt{--planner offline
+--seed 3}, \texttt{--seed 0}, and \texttt{--terrain rolling:10 --seed 3}.
+\gap{Paste the three video links (offline, live, hills) here after
+uploading \texttt{video\_runs/demo\_*.mp4}.}
 
 \begin{figure}[t]
 \centering
 \includegraphics[width=\linewidth]{figures/overhead.png}
 \caption{Overhead view of a roaming course with the oracle's planned
-robot-body path (yellow) and the robot at 45\% of the way through.}
+robot-body path (yellow) and the robot 45\% of the way through.}
 \label{fig:overhead}
 \end{figure}
 
 % =====================================================================
 \section{Implementation and Running the Code}
-Code is pure Python (NumPy, PyBullet).
-\gap{Add the repository link and a README with setup steps.}
+The code is pure Python (NumPy, PyBullet; matplotlib for the density
+figure) at \url{https://github.com/tdyang/rbe550-term-project}, whose
+README covers setup, including building PyBullet on Apple Silicon.
+Table~\ref{tab:files} lists the source files.
 
 \begin{table}[h]
 \centering
@@ -650,9 +727,10 @@ Code is pure Python (NumPy, PyBullet).
 simulation.py & Entry point; dribble loop, controllers, energy ledger, metrics \\
 planning.py & Space--time hybrid A*, arm-angle search, no-redirect baseline \\
 live\_planning.py & Sensor, prediction, D*~Lite + DWA, live hybrid A* \\
-dstar\_lite.py & D*~Lite on an 8-connected grid \\
+dstar\_lite.py & D*~Lite on an 8-connected grid; from-scratch A* and Dijkstra baselines \\
 obstacles.py & Course generation, roaming motion, collision tests \\
 physics.py & Ballistic timing, energy-consistent paddle impact \\
+terrain.py & Slopes and hills, flight prediction, slope-aware push \\
 robot.py & Chassis, arm, paddle \\
 evaluation.py & Redirect events, binding-constraint analysis \\
 experiments.py & Batch experiments behind every results table \\
@@ -670,175 +748,152 @@ config.py & Shared constants and limits \\
 \begin{verbatim}
 python simulation.py --seed 4
 python simulation.py --planner offline
+python simulation.py --terrain rolling:10
 python simulation.py --speed 1 --video r.mp4
 python experiments.py planners
-python experiments.py redirect
-python experiments.py robustness
 \end{verbatim}}
+\noindent The other experiments are \texttt{redirect}, \texttt{robustness},
+\texttt{density}, and \texttt{slopes}.
 \texttt{--planner} selects \texttt{dwa} (default), \texttt{dstar},
-\texttt{hybrid}, \texttt{offline}, or \texttt{oracle} (the offline planner
-on the live planners' course); \texttt{--motion} selects oscillating or
-roaming obstacles; \texttt{--speed} sets GUI playback as a multiple of real
-time (default 3, 0 for unpaced); \texttt{--headless} runs without a window.
-Solved courses are cached on disk per seed, keyed on the planner, obstacle,
-and configuration source. \texttt{experiments.py} writes raw rows to
+\texttt{hybrid}, \texttt{offline}, or \texttt{oracle};
+\texttt{--motion} selects oscillating or roaming obstacles;
+\texttt{--terrain} selects \texttt{flat}, \texttt{decline:DEG},
+\texttt{incline:DEG}, or \texttt{rolling:DEG[:WAVELENGTH]};
+\texttt{--push} selects the mirror-law or slope-aware push;
+\texttt{--headless} runs without a window. Experiments write raw rows to
 \texttt{results/}.
 
 % =====================================================================
-\section{Responding to Status-Update Feedback}
-\textbf{No-redirect baseline} (Raghu Vadlamani): using our own planner with
-redirection disabled as the baseline directly tests the coupling
-hypothesis (Table~\ref{tab:redirect}).
-
-\textbf{Backtracking when the arm search fails} (Imaan Haider): on the
-original sparse courses no failures were of this kind, but on dense ones
-11 of 60 are, so retrying another body path is now worthwhile future work.
-
-\textbf{What counts as ``good enough''} (Megan Carlson):
-Section~\ref{sec:criteria}, including what counts as a finish.
-
-\textbf{Is the bottleneck landing spots or base speed?} (Thomas DeSilva):
-we added base speed and turn-rate limits and logged what binds; at these
-limits it is obstacles (Section~\ref{sec:binding}).
-
-\textbf{Source of failures, and drift from the assumed bounce} (Won Jun
-Lee): failures are broken down by stage in Table~\ref{tab:redirect} and by
-outcome in Table~\ref{tab:robust}. The drift question pointed at a real
-problem: the robot fell up to 19\,s behind its plan, fixed by tracking the
-plan's clock (Section~\ref{sec:offline-results}).
-
-\textbf{Dynamic obstacles such as another person} (Sameer Augustine): the
-live planner (Section~\ref{sec:live}), now with obstacles that turn
-unpredictably, move at different speeds, and react to the robot.
-
-\textbf{Energy consistency of the mirror law} (Prof.\ Flickinger): the
-contact is now a rigid-body impact with full energy accounting
-(Section~\ref{sec:energy}).
+\section{Status-Update Feedback}
+Feedback on the status update asked for a no-redirect baseline, defined
+success criteria, a breakdown of failures, whether obstacles or base speed
+limit the robot, dynamic obstacles, and an energy-consistent contact
+model. Each is addressed above (Tables~\ref{tab:criteria},
+\ref{tab:redirect}, \ref{tab:robust}; Sections~\ref{sec:binding},
+\ref{sec:live}, \ref{sec:energy}). A question about drift from the
+assumed bounce exposed the robot falling behind its plan, fixed by
+tracking the plan's clock. Backtracking when the arm search fails remains
+future work.
 
 % =====================================================================
-\section{Adaptability: Challenges and How We Adapted}
-\textbf{Reactive $\rightarrow$ proven-in-advance arm planning}
-(status update). A live arm-angle controller could only check that some
-angle was clear at a point, never that the arm could get from one safe
-angle to the next, so we replaced it with the transition-verifying search.
-
-\textbf{Ball-centric $\rightarrow$ body-centric planning} (status
-update). The chassis has the larger footprint, so the search plans its
-center directly and derives the ball's path from it.
-
-\textbf{A proof is only as good as its timing.} Adding time to the
-search made plans collision-free on paper, but replaying real positions
-against real obstacle positions found 4 of 5 courses colliding: the old
-waypoint follower tracked \emph{where} the ball was but never \emph{when}.
-We moved the controller onto the plan's clock, started the ball where the
-plan starts it, and added speed limits and a time margin; collisions went
-to zero. Measuring against ground truth, not the planner's own model, is
-what exposed the gap.
+\section{Challenges and How We Adapted}
+\label{sec:adapt}
+\textbf{Proofs need timing.} Space--time plans were collision-free on
+paper, yet 4 of 5 courses collided when replayed against true obstacle
+positions: the controller tracked \emph{where} but not \emph{when}.
+Tracking the plan's clock, with speed limits and a time margin, brought
+collisions to zero.
 
 \textbf{Known schedule $\rightarrow$ live replanning.} Roaming obstacles
-break the offline planner's assumption that the future is known. Rather
-than stretch the offline guarantee, we built a live planner that only
-senses the present and kept the offline planner as an oracle, accepting
-that collisions become a measured outcome rather than a guaranteed zero.
+break the offline planner's assumption, so we built a live planner and
+kept the offline one as an oracle, accepting collisions as a measured
+outcome. D*~Lite alone hard-blocked cells obstacles might reach, closing
+the lane; moving dynamic reasoning into a dynamic-window step worked
+better, and live hybrid A* was too slow.
 
-\textbf{Choosing the live algorithm by measurement.} D*~Lite alone
-\cite{koenig2002} hard-blocked every cell an obstacle might soon reach,
-which closed off the lane on dense courses and left the robot standing
-still while obstacles ran into it. Moving the dynamic reasoning into a
-dynamic-window step \cite{fox1997} worked better; replanning the offline
-hybrid A* \cite{dolgov2010} live did worse and was too slow. We kept
-D*~Lite + DWA.
+\textbf{Harder obstacles on purpose.} Once bounce-aware prediction made
+obstacles nearly perfectly predictable, a high completion rate no longer
+showed robustness, so we added random turns, individual speeds, and
+reactions to the robot (Table~\ref{tab:robust}).
 
-\textbf{Making the obstacles harder on purpose.} Once bounce-aware
-prediction made obstacles nearly perfectly predictable, a high completion
-rate no longer showed the planner was robust. We gave obstacles random
-turns and individual speeds and let them push off the robot, then measured
-how much the planner degraded (Table~\ref{tab:robust}). Speeds had earlier
-been capped at the robot's pace because fast obstacles caught the ball
-from behind; we lifted the cap for variety and answered it with the chase
-speed-up instead.
+\textbf{Checking our own claims.} The status update's obstacle counts
+included overlapping obstacles; the no-redirect baseline twice solved 0 of
+60 courses because of bugs; the energy ledger's 8\% gap was PyBullet's
+default drag; counting balls that rolled over the line overstated
+finishes by 6 of 90; and a D*~Lite tie-breaking bug and a goal-cell
+rounding error surfaced only against reference implementations. Two
+intuitive fixes, slowing near movers and widening predictions for
+uncertainty, made things worse. Each was caught by measuring against
+ground truth on fixed courses.
 
-\textbf{Our own claims needed checking.} Answering feedback, we found the
-status update's ``6--9 obstacles'' partly counted obstacles the generator
-had placed inside one another when they did not fit; we fixed the
-generator and relaxed the spacing to reach about 6 real obstacles. Our
-no-redirect baseline twice solved 0 of 60 courses, a result that looked
-decisive but was a bug both times: first the body search chose turns a
-rigidly attached ball could not follow, then a start-line rule rejected the
-very first pose because part of its arm-angle window sampled the ball a
-few centimetres behind the line. Fixed, it solves 7. The energy ledger
-initially left 8\% of paddle work unexplained, traced to PyBullet's
-default drag. Counting a finish whenever the robot crossed the line
-overstated our results by 6 of 90 courses.
-
-\textbf{Intuitive fixes that failed.} Slowing near moving obstacles and
-widening predicted obstacles for uncertainty both sound safer, and both
-made things worse: the first gave obstacles more time to arrive, the
-second crowded the robot against the side lines. We only learned this by
-measuring each change against the same courses.
-
-\textbf{Bugs found by testing against references.} D*~Lite occasionally
-returned a slightly longer path; comparing against Dijkstra traced this to
-floating-point ties between keys ending the search one expansion early.
-Some courses never finished even with no moving obstacles: a robot at
-$x = 5.96$\,m rounded into a goal cell centered on 6.0\,m and stopped
-4\,cm short.
-
-\textbf{Simulation speed.} The GUI ran at about a tenth of real time.
-Profiling showed 41 of 46\,s spent in PyBullet debug-line calls, each
-waiting about 20\,ms on WSL's software renderer; drawing the arm as a real
-body and the route as one batched point set brought runs to several times
-real time.
-
-\gap{Add any further challenges from the remaining weeks, including
-terrain.}
+\textbf{Slopes and the physics engine.} Before changing the flight model
+we tested each floor primitive against it, finding the heightfield and
+mesh normal errors. Each terrain stage then exposed an unwritten margin
+(ball clearance, bounce point, chassis path), each found by tracing a
+single failed run. Profiling fixed slow playback twice: debug-line calls
+on WSL's software renderer, and per-step contact queries against all 200
+hill planes.
 
 % =====================================================================
 \section{Limitations and Future Work}
 The live planner offers no safety guarantee: an obstacle that turns
 unpredictably can still reach the ball, and nearly every remaining failure
-starts that way. Recovering a knocked ball, rather than ending the run
-when the dribble is lost, is the most direct route to more finishes.
-Prediction assumes the robot knows how obstacles bounce, and the
-simulation does not charge planning time. The live planner's active
-avoidance lengthens paths; a smoothness term in the local step did not
-help, and better waiting behavior is open. The offline body search ignores
-the arm, which costs 11 of 60 dense courses; backtracking to a different
-body path when the arm search fails is the natural fix. The offline
-planner cannot reverse, and its tracking now misses the 5\,cm target by
-1.3\,cm at worst.
+starts that way. Recovering a knocked ball is the most direct route to
+more finishes. Prediction assumes known bounce behavior, planning time is
+not charged, and active avoidance lengthens paths. The offline body search
+ignores the arm (11 of 60 dense failures), cannot reverse, and misses the
+5\,cm tracking target by 1.3\,cm.
 
-\gap{Stretch goal 2 (multi-bounce lookahead): done or not, and what was
-learned. If implemented as \texttt{live\_planning.LOOKAHEAD\_BOUNCES}
-(depth 1 = the current planner), \texttt{python experiments.py lookahead}
-runs depths 1--3 on the same 60 roaming courses and prints LaTeX rows:
-finished, collisions, out of bounds, dribble lost, share of contacts with
-no fully clear arm angle, replan mean/worst against the $\approx$300\,ms
-cycle, and courses gained/lost against depth 1. Expected effect: fewer
-balls pushed out along the side lines, where one-bounce choices let the
-turn-rate limit trap the arm (Section~\ref{sec:results}). The cost to
-report: replan time grows with depth. \texttt{python experiments.py density
---lookahead 2} adds it as a third line to Fig.~\ref{fig:density}.}
+\textbf{Multi-bounce lookahead (stretch goal)} was not implemented; the
+experiment is in place (\texttt{experiments.py lookahead}). The failure it
+targets, the ball trapped against a side line, stopped once landing spots
+were kept in bounds (Section~\ref{sec:bounds}); the remaining failures are
+unpredicted turns, which a deeper search cannot anticipate, while its cost
+in replan time is certain.
 
-\gap{Stretch goal 3: physical-feasibility discussion (sensing, paddle
-actuator bandwidth, ball tracking). The paddle tilt and speed reported in
-Section~\ref{sec:results} are a starting point.}
+\textbf{Physical feasibility (stretch goal).} Actuator demands are modest:
+a 300\,ms cycle, at most 24$^\circ$ tilt and 1.2\,m/s on flat ground, and
+30$^\circ$, 1.4\,m/s, and a 2.9\,m/s push on 10$^\circ$ slopes. Precision
+matters more: a 1$^\circ$ tilt error moves the landing spot about 2\,cm,
+comparable to the planners' margins. A real robot would also need
+millisecond ball tracking, real obstacle sensing, and motors able to hold
+the base on a slope; the 119\,ms mean replan would fit the cycle on a
+desktop processor.
 
 % =====================================================================
 \section{Conclusion}
-\gap{Write once the final evaluation is in.}
+A dribbling robot among obstacles must plan where the ball goes, not just
+where the base goes: letting the arm choose every landing spot more than
+triples the dense courses solved (25 vs.\ 7 of 60) at no cost in path
+length. With known obstacle motion, the offline planner proves a run
+collision-free and the controller keeps it so. With obstacles that roam
+and turn at random, D*~Lite + DWA finishes 27 of 30 courses, replans well
+inside a dribble cycle, and degrades gracefully with density. The paddle
+is an energy-consistent impact, and on slopes up to 10$^\circ$ a push that
+aims through the floor bounce keeps the dribble alive where the
+flat-ground push fails. The binding constraint is where the ball can land,
+not how fast the base moves, and nearly every real improvement came from
+measuring against ground truth rather than trusting the planner's model.
+
+% =====================================================================
+\section*{Use of AI Tools}
+We used Claude Code (Anthropic), an AI coding assistant, throughout the
+project: to help write and refactor the simulation, planners, and
+experiment scripts; to debug and profile (for example, tracing slow GUI
+playback and checking D*~Lite against Dijkstra); to run the batch
+experiments and summarize their output; and to draft and edit this
+report. We directed the design, chose what to build and test, reviewed
+the code, and checked every reported number against the raw results in
+\texttt{results/}. We are responsible for all content.
 
 % =====================================================================
 \section*{Appendix: Individual Contributions}
 \subsection*{Rudy Arsenault}
-\gap{Contributions since the status update (see the status report for
-earlier work), including terrain variation.}
+Since the status update (earlier work is in the status report): led the
+terrain-variation stretch goal (Section~\ref{sec:terrain}), staging it
+from a gentle decline through steeper slopes to rolling hills; tested
+PyBullet's floor primitives against the bounce model and built the floors
+from switched planes; implemented the flight prediction through the floor
+bounce, the slope-aware push solver, the online bounce estimate, driving
+to the predicted catch point, and the in-bounds checks on the bounce
+point; added the \texttt{slopes} experiment and ran the terrain
+evaluation; profiled and fixed the slow GUI playback on hills; and
+prepared the final presentation.
 
 \subsection*{Tracy Yang}
-\gap{Contributions since the status update (see the status report for
-earlier work).}
+Since the status update: built the planning core and its evaluation. This
+covers the redirect-the-bounce planner and the no-redirect baseline
+(Objective~4); the space--time offline planner for scheduled obstacles,
+with the controller that keeps the plan's clock; and the live planner
+(sensing, bounce-aware prediction, D*~Lite + DWA, live hybrid A*) with the
+roaming obstacles it is tested against. Also replaced the velocity
+overwrite with the energy-consistent paddle impact and ledger, added the
+base limits and binding-constraint logging, defined the success criteria,
+built the Objective~5 density evaluation, and recorded the demonstration
+videos. Used Claude Code for coding, debugging,
+running experiments, and editing, as described above.
 
-\begin{thebibliography}{9}
+\begin{thebibliography}{99}
 \bibitem{buehler1994} M.~Bühler, D.~E. Koditschek, and P.~J. Kindlmann,
 ``Planning and control of robotic juggling and catching tasks,''
 \emph{The International Journal of Robotics Research}, vol.~13, no.~2,
@@ -862,6 +917,27 @@ on Robotics and Automation (ICRA)}, 2023.
 ``Path planning for autonomous vehicles in unknown semi-structured
 environments,'' \emph{The International Journal of Robotics Research},
 vol.~29, no.~5, pp.~485--501, 2010.
+
+\bibitem{dijkstra1959} E.~W. Dijkstra, ``A note on two problems in
+connexion with graphs,'' \emph{Numerische Mathematik}, vol.~1,
+pp.~269--271, 1959.
+
+\bibitem{hart1968} P.~E. Hart, N.~J. Nilsson, and B.~Raphael, ``A formal
+basis for the heuristic determination of minimum cost paths,'' \emph{IEEE
+Trans.\ Systems Science and Cybernetics}, vol.~4, no.~2, pp.~100--107,
+1968.
+
+\bibitem{stentz1994} A.~Stentz, ``Optimal and efficient path planning for
+partially-known environments,'' in \emph{Proc.\ IEEE Int.\ Conf.\ on
+Robotics and Automation (ICRA)}, 1994, pp.~3310--3317.
+
+\bibitem{koenig2004lpa} S.~Koenig, M.~Likhachev, and D.~Furcy, ``Lifelong
+Planning A*,'' \emph{Artificial Intelligence}, vol.~155, no.~1--2,
+pp.~93--146, 2004.
+
+\bibitem{koenig2005} S.~Koenig and M.~Likhachev, ``Fast replanning for
+navigation in unknown terrain,'' \emph{IEEE Trans.\ Robotics}, vol.~21,
+no.~3, pp.~354--363, 2005.
 
 \bibitem{koenig2002} S.~Koenig and M.~Likhachev, ``D* Lite,'' in
 \emph{Proc.\ AAAI Conf.\ on Artificial Intelligence}, 2002, pp.~476--483.

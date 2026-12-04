@@ -379,6 +379,8 @@ class LiveController:
                 "replans": self.planner.replans, "no_path_contacts": self.planner.no_path_contacts,
                 "replan_ms_mean": 1000 * sum(r) / len(r), "replan_ms_max": 1000 * max(r),
                 "expansions": self.planner.dstar.expansions,
+                **({"route_ms_mean": 1000 * float(np.mean(self.planner.route_s)),
+                    "route_ms_max": 1000 * max(self.planner.route_s)} if self.planner.route_s else {}),
                 "cruise_mean": float(np.mean([c for _, c in self.planner.cruise_log])) if self.planner.cruise_log else float("nan"),
                 **{f"binding_{k}": v / self.planner.replans for k, v in self.planner.binding.items()}}
 
@@ -386,9 +388,11 @@ class LiveController:
 def parse_args():
     parser = argparse.ArgumentParser()
     parser.add_argument("--seed", type=int, default=None)
-    parser.add_argument("--planner", choices=["dwa", "dstar", "hybrid", "offline", "oracle"], default="dwa",
+    parser.add_argument("--planner", choices=["dwa", "dwa_astar", "dwa_dijkstra", "dstar", "hybrid", "offline", "oracle"],
+                        default="dwa",
                         help="live planners, replanning every contact from sensed obstacles: dwa (D* Lite "
-                             "route + dynamic-window local step; default), dstar (D* Lite alone), hybrid "
+                             "route + dynamic-window local step; default), dwa_astar / dwa_dijkstra (the "
+                             "same, route searched from scratch each contact), dstar (D* Lite alone), hybrid "
                              "(hybrid A* rerun from scratch). offline: the whole run planned and proven in "
                              "advance from the obstacles' known motion. oracle: offline, but on the same "
                              "course the live planners get for this seed")

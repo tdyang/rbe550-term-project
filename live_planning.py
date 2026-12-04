@@ -33,6 +33,7 @@ Per contact (~4 Hz):
 """
 
 import math
+import time
 from collections import Counter
 from dataclasses import dataclass
 
@@ -42,7 +43,7 @@ from config import (
     ARM_LENGTH, BALL_CLEARANCE, BALL_RADIUS, BALL_SPEED_MAX, BASE_SPEED_MAX, BASE_TURN_RATE_MAX,
     BASE_XY_HALF, COURSE_HALF_WIDTH, COURSE_LENGTH, ROBOT_RADIUS,
 )
-from dstar_lite import DStarLite
+from dstar_lite import DStarLite, FromScratch
 from obstacles import ROAM_DT, roaming_step, shape_blocks
 from planning import (
     CHASSIS_OFFSET_CHOICES_DEG, LANDING_MARGIN, PLANNING_MARGIN, START_SLACK, THETA_MAX, angle_diff_signed,
@@ -293,8 +294,15 @@ class LivePlanner:
         goals = [(i, j) for i in range(self.grid.nx) for j in range(self.grid.ny)
                  if self.grid.center((i, j))[0] >= COURSE_LENGTH + GRID_RES / 2
                  and (i, j) not in self.static_blocked]
-        self.dstar = DStarLite(self.grid.nx, self.grid.ny, goals,
-                               self.grid.cell(*start_body_xy), self.static_blocked)
+        # dwa_astar / dwa_dijkstra: the dwa planner with its global route
+        # recomputed from scratch each contact instead of repaired by D* Lite.
+        route = {"dwa_astar": lambda *a: FromScratch(*a, heuristic=True),
+                 "dwa_dijkstra": lambda *a: FromScratch(*a, heuristic=False)}.get(search, DStarLite)
+        if search in ("dwa_astar", "dwa_dijkstra"):
+            self.search = "dwa"
+        self.dstar = route(self.grid.nx, self.grid.ny, goals,
+                           self.grid.cell(*start_body_xy), self.static_blocked)
+        self.route_s = []   # seconds per global-route update (D* Lite repair or from-scratch search)
         self.heading = 0.0
         self.replans = 0
         self.no_path_contacts = 0
@@ -496,8 +504,10 @@ class LivePlanner:
         each candidate forward against the obstacles' predicted motion."""
         _, penalty = self._occupancy(sensed, hard=False)
         start = self.grid.cell(*body_xy)
+        t0 = time.perf_counter()
         self.dstar.update(start, self.static_blocked - {start}, penalty)
         cells = self.dstar.path()
+        self.route_s.append(time.perf_counter() - t0)
         path = [self.grid.center(c) for c in cells] if cells else []
         aim = self._lookahead(path, body_xy) if len(path) >= 2 else None
         movers = [s for s in sensed if s.obs.moving]
